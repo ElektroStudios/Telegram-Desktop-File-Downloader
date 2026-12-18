@@ -165,9 +165,25 @@ class BuildCompatibilityTests(unittest.TestCase):
         self.assertEqual(command[:2], ("uv.exe", "run"))
         for flag in ("--no-project", "--isolated", "--no-python-downloads", "--no-build"):
             self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--cache-dir") + 1], build.uv_dependency_cache_directory())
         self.assertEqual(command[command.index("--python") + 1], "C:/Python311/python.exe")
         self.assertEqual(command[command.index("--with-requirements") + 1], ROOT / "requirements-build.txt")
         self.assertEqual(command[-3:], ("-B", ROOT / "build.py", "--_build-in-uv"))
+
+    def test_build_caches_are_inside_system_temp(self):
+        with tempfile.TemporaryDirectory(prefix="tdfd temp ") as folder:
+            temporary = Path(folder)
+            with patch.object(build.tempfile, "gettempdir", return_value=folder), \
+                    patch.dict(os.environ, {"LOCALAPPDATA": str(temporary / "legacy"),
+                                            "UV_CACHE_DIR": str(temporary / "external-uv"),
+                                            "PYINSTALLER_CONFIG_DIR": str(temporary / "external-pyinstaller")}):
+                root = temporary / "TelegramDesktopFileDownloader"
+                self.assertEqual(build.uv_cache_directory(), root / "uv" / build.UV_VERSION)
+                self.assertEqual(build.uv_dependency_cache_directory(), root / "uv" / "cache")
+                self.assertEqual(build.pyinstaller_cache_directory(), root / "pyinstaller")
+                command = build.uv_build_command("uv.exe", sys.executable)
+                self.assertEqual(command[command.index("--cache-dir") + 1], root / "uv" / "cache")
+                self.assertFalse(root.exists())  # Resolving paths must not create files.
 
     def test_uv_on_path_skips_bootstrap(self):
         with patch.object(build.shutil, "which", return_value="C:/Tools/uv.exe"), \
@@ -228,6 +244,7 @@ class BuildCompatibilityTests(unittest.TestCase):
                 patch.object(build, "run") as run, \
                 patch.object(sys, "argv", ["build.py"]), patch.dict(os.environ):
             self.assertEqual(build.main(), 0)
+            self.assertEqual(os.environ["PYINSTALLER_CONFIG_DIR"], str(build.pyinstaller_cache_directory()))
         ensure.assert_called_once_with()
         run.assert_called_once_with(*build.uv_build_command("cached-uv.exe", sys.executable))
 

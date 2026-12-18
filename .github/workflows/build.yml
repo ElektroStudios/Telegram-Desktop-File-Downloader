@@ -23,10 +23,15 @@ jobs:
         with:
           version: "0.10.0"
           enable-cache: true
+          cache-local-path: ${{ runner.temp }}/TelegramDesktopFileDownloader/uv/cache
           cache-dependency-glob: |
             requirements.txt
             requirements-build.txt
       - name: Test and build portable executable
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
         run: python build.py
       - name: Upload Windows x64 archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

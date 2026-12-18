@@ -107,18 +107,22 @@ py build.py
 
 The build script bootstraps `uv` automatically (without modifying global packages or `PATH`), creates an isolated environment, runs the unit tests, packages the application with PyInstaller, runs a native GUI/recognition smoke test on the frozen executable, and outputs the portable ZIP archive in `dist/`.
 
+All build-tool caches are kept under the system temporary directory (`%TEMP%\TelegramDesktopFileDownloader`), including the bootstrapped uv executable, uv package cache, and PyInstaller cache. They can be reused between builds and removed by temporary-file cleanup; no permanent tool directory is created in AppData. Existing installations of uv on `PATH` are reused without modification.
+
 To run the application directly from source:
 
 ```powershell
 $uv = py -B -c "import build; print(build.ensure_uv())"
-& $uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements.txt -- python -B Source\telegram_desktop_file_downloader.py
+$cache = py -B -c "import build; print(build.uv_dependency_cache_directory())"
+& $uv run --cache-dir $cache --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements.txt -- python -B Source\telegram_desktop_file_downloader.py
 ```
 
 To run the test suite:
 
 ```powershell
 $uv = py -B -c "import build; print(build.ensure_uv())"
-& $uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements-build.txt -- python -B -m unittest discover -s Tests -v
+$cache = py -B -c "import build; print(build.uv_dependency_cache_directory())"
+& $uv run --cache-dir $cache --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements-build.txt -- python -B -m unittest discover -s Tests -v
 ```
 
 See [THIRD_PARTY_NOTICES.md](Docs/THIRD_PARTY_NOTICES.md) for bundled third-party license notices.

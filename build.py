@@ -33,8 +33,8 @@ REPORTS = DIST / "reports"
 EXE_STEM = Path(EXECUTABLE_NAME).stem
 
 # Official Windows x64 uv release used only when uv is not already on PATH.
-# Verify the archive before extracting any executable. Keep the tool outside
-# the checkout, and reuse it across builds without installing it globally.
+# Verify the archive before extracting any executable. Keep the tool in the
+# system temporary directory, reusable until the temporary files are cleaned.
 UV_VERSION = "0.10.0"
 UV_ARCHIVE_URL = (f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/"
                   "uv-x86_64-pc-windows-msvc.zip")
@@ -401,10 +401,24 @@ def build_target_error(os_name: str, platform: str, implementation: str,
     return None
 
 
+def temporary_build_cache_directory() -> Path:
+    """Keep reusable build caches inside the system temporary directory."""
+    return Path(tempfile.gettempdir()) / "TelegramDesktopFileDownloader"
+
+
 def uv_cache_directory() -> Path:
-    """Return the version-specific per-user build-tool cache, outside the checkout."""
-    local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    return local / "TelegramDesktopFileDownloader" / "BuildTools" / "uv" / UV_VERSION
+    """Return the temporary, version-specific directory for the uv executable."""
+    return temporary_build_cache_directory() / "uv" / UV_VERSION
+
+
+def uv_dependency_cache_directory() -> Path:
+    """Keep uv's downloaded packages and isolated environments out of AppData."""
+    return temporary_build_cache_directory() / "uv" / "cache"
+
+
+def pyinstaller_cache_directory() -> Path:
+    """Return the temporary directory for PyInstaller's own cache."""
+    return temporary_build_cache_directory() / "pyinstaller"
 
 
 def ensure_uv() -> str:
@@ -453,7 +467,8 @@ def ensure_uv() -> str:
 def uv_build_command(uv: str, interpreter: str) -> tuple[str | Path, ...]:
     """Use uv's cache-backed isolated environment, without creating a project venv."""
     return (uv, "run", "--no-project", "--isolated", "--no-python-downloads",
-            "--no-build", "--python", interpreter, "--with-requirements",
+            "--no-build", "--cache-dir", uv_dependency_cache_directory(),
+            "--python", interpreter, "--with-requirements",
             ROOT / "requirements-build.txt", "--", "python", "-B",
             Path(__file__).resolve(), "--_build-in-uv")
 
@@ -471,6 +486,7 @@ def main() -> int:
     # Inherited by tests and packaging subprocesses; do not generate .pyc files
     # in the checkout (PyInstaller still generates its own build artifacts).
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    os.environ["PYINSTALLER_CONFIG_DIR"] = str(pyinstaller_cache_directory())
     if args._build_in_uv:
         if sys.prefix == sys.base_prefix:
             parser.error("The internal build stage requires an isolated Python environment.")
