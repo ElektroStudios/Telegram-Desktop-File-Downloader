@@ -50,6 +50,71 @@ class ApplicationInfoTests(unittest.TestCase):
             self.assertTrue({(16, 16), (32, 32), (48, 48), (256, 256)}.issubset(image.ico.sizes()))
 
 
+class PackagingTests(unittest.TestCase):
+    def test_exclusions_preserve_required_qt_modules(self):
+        for name in ('PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets', 'cv2', 'numpy', 'PIL'):
+            self.assertNotIn(name, build.EXCLUDED_MODULES)
+        for name in ('PySide6.QtCharts', 'PySide6.QtQuick', 'tensorflow', 'scipy', 'PyQt6'):
+            self.assertIn(name, build.EXCLUDED_MODULES)
+
+    def test_pruning_preserves_required_and_dynamic_fallback_binaries(self):
+        for name in ('PySide6/Qt6Core.dll', 'PySide6/Qt6Gui.dll', 'PySide6/Qt6Widgets.dll',
+                     'PySide6/plugins/platforms/qwindows.dll', 'PySide6/plugins/imageformats/qico.dll',
+                     'PySide6/opengl32sw.dll', 'cv2/cv2.pyd', 'numpy.libs/openblas.dll'):
+            self.assertFalse(build.optional_native_file(Path(name)), name)
+        for name in ('PySide6/Qt6Qml.dll', 'PySide6/Qt6Quick.dll', 'PySide6/Qt6Pdf.dll',
+                     'PySide6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll',
+                     'PySide6/plugins/imageformats/qpdf.dll', 'cv2/opencv_videoio_ffmpeg4130_64.dll'):
+            self.assertTrue(build.optional_native_file(Path(name)), name)
+
+    def test_pruning_follows_native_dependency_chains(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = ['app.exe', '_internal/PySide6/Qt6Quick.dll', '_internal/PySide6/Qt6Qml.dll',
+                     '_internal/PySide6/Qt6Pdf.dll', '_internal/PySide6/plugins/imageformats/qpdf.dll',
+                     '_internal/cv2/opencv_videoio_ffmpeg4130_64.dll']
+            for name in paths:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'test')
+            imports = {'app.exe': {'qt6quick.dll'}, 'qt6quick.dll': {'qt6qml.dll'}, 'qpdf.dll': {'qt6pdf.dll'}}
+            with patch.object(build, 'native_imports', side_effect=lambda path: imports.get(path.name.lower(), set())):
+                result = build.prune_optional_native_files(root)
+            self.assertEqual(result['bytes_saved'], 12)
+            self.assertEqual(len(result['retained']), 2)
+            self.assertTrue((root / paths[1]).exists())
+            self.assertTrue((root / paths[2]).exists())
+            self.assertFalse((root / paths[3]).exists())
+            self.assertFalse((root / paths[4]).exists())
+            self.assertFalse((root / paths[5]).exists())
+            inventory = build.bundle_inventory(root)
+            self.assertEqual(inventory['bytes'], 12)
+            self.assertEqual(inventory['file_count'], 3)
+
+    def test_pruning_leaves_files_untouched_when_native_analysis_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'app.exe').write_bytes(b'test')
+            candidate = root / 'PySide6' / 'Qt6Qml.dll'
+            candidate.parent.mkdir()
+            candidate.write_bytes(b'test')
+            with patch.object(build, 'native_imports', side_effect=ValueError('bad PE')):
+                with self.assertRaises(ValueError):
+                    build.prune_optional_native_files(root)
+            self.assertTrue(candidate.exists())
+
+    def test_rgb_array_preserves_pixels_without_mutable_copy(self):
+        from PIL import Image
+        import numpy as np
+
+        image = Image.new('RGB', (12, 8), (9, 42, 127))
+        result = app.rgb_array(image, np)
+        self.assertEqual(result.shape, (8, 12, 3))
+        self.assertEqual(result[0, 0].tolist(), [9, 42, 127])
+        self.assertFalse(result.flags.writeable)
+        self.assertTrue(np.array_equal(result, app.rgb_array(image.convert('RGBA'), np)))
+
+
 class RegressionTests(unittest.TestCase):
     def test_settings_writer_does_not_rewrite_unchanged_data(self):
         with tempfile.TemporaryDirectory() as folder:

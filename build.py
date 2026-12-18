@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import json
 import os
 from pathlib import Path
 import shutil
@@ -26,6 +27,111 @@ VENV = ROOT / ".venv-build"
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 EXE_STEM = Path(EXECUTABLE_NAME).stem
+
+# Explicitly exclude optional frameworks and Qt bindings not used by this
+# QWidget-only application, even if a reused build environment contains them.
+EXCLUDED_MODULES = (
+    "tkinter", "PyQt5", "PyQt6", "PySide2", "matplotlib", "scipy", "pandas",
+    "sklearn", "tensorflow", "keras", "torch", "onnxruntime", "onnx", "numba",
+    "IPython", "pytest", "_pytest", "PIL.ImageQt", "PIL.ImageTk",
+    *(f"PySide6.{name}" for name in (
+        "QtCharts", "QtDataVisualization", "QtGraphs", "QtQml", "QtQuick",
+        "QtQuickWidgets", "QtQuick3D", "QtWebEngineCore", "QtWebEngineWidgets",
+        "QtWebEngineQuick", "QtWebChannel", "QtMultimedia", "QtMultimediaWidgets",
+        "QtPdf", "QtPdfWidgets", "Qt3DCore", "Qt3DRender", "QtSql", "QtDesigner",
+        "QtBluetooth", "QtLocation", "QtPositioning", "QtOpenGL", "QtOpenGLWidgets",
+        "QtNetwork", "QtTest", "QtHelp", "QtRemoteObjects", "QtSerialPort",
+    )),
+)
+# A generous regression ceiling, not a measured size or RAM claim. Adjust only
+# after inspecting the generated inventory and documenting the reason.
+MAX_BUNDLE_BYTES = 300 * 1024**2
+# Private-memory ceiling for the defined synthetic GUI workload, not a limit
+# on normal operation. Set either ceiling to 0 to disable that build check.
+MAX_SMOKE_PRIVATE_BYTES = 512 * 1024**2
+
+
+def optional_native_file(path: Path) -> bool:
+    """Match only native components for features this application never uses."""
+    parts = tuple(part.lower() for part in path.parts)
+    name = path.name.lower()
+    if "pyside6" in parts and "plugins" in parts:
+        return (name == "qtvirtualkeyboardplugin.dll" or
+                ("platforminputcontexts" in parts and "virtualkeyboard" in name) or
+                ("imageformats" in parts and name == "qpdf.dll") or
+                ("qmltooling" in parts and name.endswith(".dll")))
+    if name.endswith(".dll") and name.startswith((
+        "qt6qml", "qt6quick", "qt6virtualkeyboard", "qt6pdf", "qt6charts",
+        "qt6datavisualization", "qt6graphs", "qt6webengine", "qt6multimedia",
+    )):
+        return True
+    # OpenCV dynamically loads this optional backend for video I/O, which is
+    # not used by template matching, PNG encoding or decoding.
+    return "cv2" in parts and name.startswith("opencv_videoio_ffmpeg") and name.endswith(".dll")
+
+
+def native_imports(path: Path) -> set[str]:
+    """Inspect normal and delay-load PE imports; fail closed on invalid binaries."""
+    import pefile  # Windows PyInstaller dependency; build time only.
+
+    pe = pefile.PE(str(path), fast_load=True)
+    try:
+        pe.parse_data_directories(directories=[
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"],
+        ])
+        return {entry.dll.decode("ascii").lower()
+                for attr in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT")
+                for entry in getattr(pe, attr, ())}
+    finally:
+        pe.close()
+
+
+def prune_optional_native_files(bundle: Path) -> dict:
+    """Remove only known optional binaries not needed by any retained PE file."""
+    binaries = [path for path in bundle.rglob("*") if path.is_file()
+                and path.suffix.lower() in (".dll", ".pyd", ".exe")]
+    candidates = {path for path in binaries if optional_native_file(path.relative_to(bundle))}
+    if not candidates:
+        return {"removed": [], "retained": [], "bytes_saved": 0}
+    by_name = {}
+    for path in candidates:
+        by_name.setdefault(path.name.lower(), set()).add(path)
+    required = set()
+    pending = list(set(binaries) - candidates)
+    while pending:
+        for name in native_imports(pending.pop()):
+            for dependency in by_name.get(name, ()):
+                if dependency not in required:
+                    required.add(dependency)
+                    pending.append(dependency)
+    removed = []
+    saved = 0
+    for path in sorted(candidates - required):
+        saved += path.stat().st_size
+        removed.append(path.relative_to(bundle).as_posix())
+        path.unlink()
+    result = {"removed": removed, "retained": [p.relative_to(bundle).as_posix() for p in sorted(required)],
+              "bytes_saved": saved}
+    print(f"Optional native files removed: {len(removed)} ({saved / 1024**2:.2f} MiB).", flush=True)
+    if required:
+        print("Kept optional candidates referenced by retained binaries: " + ", ".join(result["retained"]))
+    return result
+
+
+def bundle_inventory(bundle: Path) -> dict:
+    """Measure the actual staged distribution, not installed wheel sizes."""
+    files = [(path.relative_to(bundle).as_posix(), path.stat().st_size)
+             for path in bundle.rglob("*") if path.is_file()]
+    groups = {}
+    for name, size in files:
+        parts = name.split("/")
+        group = "/".join(parts[:2]) if parts[0] == "_internal" and len(parts) > 2 else parts[0]
+        groups[group] = groups.get(group, 0) + size
+    total = sum(size for _, size in files)
+    return {"bytes": total, "file_count": len(files),
+            "groups": dict(sorted(groups.items(), key=lambda item: -item[1])),
+            "largest_files": [{"path": name, "bytes": size} for name, size in sorted(files, key=lambda item: -item[1])[:30]]}
 
 
 def version_resource() -> str:
@@ -103,6 +209,7 @@ def build() -> Path:
         run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--noupx",
             "--name", EXE_STEM, "--distpath", staging, "--workpath", BUILD / "pyinstaller", "--specpath", BUILD,
             "--icon", icon, "--add-data", f"{icon}:Assets", "--version-file", resource,
+            *(arg for module in EXCLUDED_MODULES for arg in ("--exclude-module", module)),
             SOURCE / "telegram_desktop_file_downloader.py")
         bundle = staging / EXE_STEM
         executable = bundle / EXECUTABLE_NAME
@@ -111,10 +218,33 @@ def build() -> Path:
         from app_info import read_windows_file_version
         if read_windows_file_version(executable) != APP_VERSION:
             raise RuntimeError("The executable's embedded version does not match APP_VERSION.")
-        # The windowed executable must initialize its GUI and dependencies without
-        # Telegram or user settings.
-        run(executable, "--smoke-test", timeout=60)
+        # Prune only explicit optional components, keeping native dependencies.
+        pruning = prune_optional_native_files(bundle)
+        # Test AFTER pruning. The native Windows platform plugin is exercised
+        # without Telegram, real downloads or the user's portable settings.
+        smoke_report = BUILD / "smoke-report.json"
+        smoke_report.unlink(missing_ok=True)
+        try:
+            run(executable, "--smoke-test", "--smoke-report", smoke_report, timeout=90)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if smoke_report.is_file():
+                print(smoke_report.read_text(encoding="utf-8"), flush=True)
+            raise
+        runtime = json.loads(smoke_report.read_text(encoding="utf-8"))
         collect_notices(bundle)
+        inventory = bundle_inventory(bundle)
+        report = {"inventory": inventory, "pruning": pruning, "runtime": runtime}
+        report_path = BUILD / "distribution-report.json"
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"Distribution: {inventory['bytes'] / 1024**2:.2f} MiB ({inventory['file_count']:,} files).")
+        for sample, metrics in runtime["memory"].items():
+            print(f"{sample}: working set {metrics['working_set_bytes'] / 1024**2:.2f} MiB; "
+                  f"private bytes {metrics['private_bytes'] / 1024**2:.2f} MiB.")
+        print(f"Detailed distribution and memory report: {report_path}")
+        if MAX_BUNDLE_BYTES and inventory["bytes"] > MAX_BUNDLE_BYTES:
+            raise RuntimeError("Distribution exceeds the configured size ceiling; inspect the inventory before publishing.")
+        if MAX_SMOKE_PRIVATE_BYTES and max(sample["private_bytes"] for sample in runtime["memory"].values()) > MAX_SMOKE_PRIVATE_BYTES:
+            raise RuntimeError("Smoke-test private memory exceeds the configured ceiling; inspect the memory report.")
         candidate = staging / archive.name
         with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
             for path in sorted(bundle.rglob("*")):

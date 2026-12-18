@@ -95,7 +95,17 @@ Install [64-bit CPython 3.12](https://www.python.org/downloads/windows/) on Wind
 py -3.12 build.py
 ```
 
-The build script creates an isolated `.venv-build`, installs the requirements, executes the regression tests, packages the GUI with PyInstaller, checks the executable's version resource, runs a bundled GUI startup smoke test and produces a portable ZIP in `dist/`.
+The build script creates an isolated `.venv-build`, installs the requirements, executes the regression tests, packages the GUI with PyInstaller, checks the executable's version resource, runs the frozen executable's native Windows GUI and recognition smoke test, and produces a portable ZIP in `dist/`.
+
+### Distribution size and memory verification
+
+The runtime uses PySide6 Essentials (Qt Core, Gui and Widgets), OpenCV headless, NumPy and Pillow. No machine-learning framework, Qt Charts, QML interface or video decoder is required.
+
+The build explicitly excludes unused Python modules. It then removes selected optional native components (including Qt Quick/QML, the virtual keyboard, PDF image plugin and OpenCV video-I/O FFmpeg backend) when no retained binary imports them. Required Windows platform and image plugins, accessibility support and the software graphics fallback are preserved. The frozen executable is tested **after** pruning.
+
+`build/distribution-report.json` records the actual unpacked distribution size, file count, largest files, removed and retained optional binaries, loaded native module filenames, Qt imports and process memory at startup, after 1080p recognition, during 800% zoom and after repeated dialog use. `build/smoke-report.json` records the executable-level test results. The provisional build regression ceilings are 300 MiB of unpacked deployment files and 512 MiB of sampled private memory in that smoke workload (`MAX_BUNDLE_BYTES` and `MAX_SMOKE_PRIVATE_BYTES` in `build.py`). A value of `0` disables the respective build check. These are build checks, not measured release sizes, RAM guarantees or runtime limits.
+
+The build environment itself is not shipped. The directory index grows with the number of existing files, and the activity log intentionally has no artificial line limit; actual long-running memory usage depends on the workload.
 
 Expected artifact for the initial version:
 

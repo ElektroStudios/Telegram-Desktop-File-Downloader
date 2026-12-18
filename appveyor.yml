@@ -9,3 +9,7 @@ test: off # build.py already runs the test suite and bundled GUI smoke test.
 artifacts:
   - path: 'dist\Telegram-Desktop-File-Downloader-*-win-x64.zip'
     name: Telegram-Desktop-File-Downloader-win-x64
+  - path: 'build\distribution-report.json'
+    name: distribution-report
+  - path: 'build\smoke-report.json'
+    name: smoke-report

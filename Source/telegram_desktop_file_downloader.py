@@ -848,7 +848,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 image = gui.screenshot()
                 verify()
                 if generation == focus_generation:
-                    return np.array(image.crop((x1, y1, x2, y2)).convert('RGB'))
+                    return rgb_array(image.crop((x1, y1, x2, y2)), np)
 
         def wait_for_file(control):
             observed = {}
@@ -1131,9 +1131,71 @@ def preview_selection_bounds(first, last, width, height):
     return (x1,y1,x2,y2) if x2>x1 and y2>y1 else None
 
 
-def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
+def windows_memory_sample():
+    """Return process memory counters without introducing a runtime dependency."""
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in (
+                'PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
+                'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage', 'QuotaNonPagedPoolUsage',
+                'PagefileUsage', 'PeakPagefileUsage', 'PrivateUsage')]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    get_process = kernel.GetCurrentProcess
+    get_process.argtypes = ()
+    get_process.restype = wintypes.HANDLE
+    psapi = ctypes.WinDLL('psapi', use_last_error=True)
+    get_memory = psapi.GetProcessMemoryInfo
+    get_memory.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD)
+    get_memory.restype = wintypes.BOOL
+    counters = ProcessMemoryCounters()
+    counters.cb = ctypes.sizeof(counters)
+    if not get_memory(get_process(), ctypes.byref(counters), counters.cb):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return {'working_set_bytes': counters.WorkingSetSize,
+            'peak_working_set_bytes': counters.PeakWorkingSetSize,
+            'private_bytes': counters.PrivateUsage}
+
+
+def windows_loaded_modules():
+    """List loaded native module filenames in the current Windows process."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    get_process = kernel.GetCurrentProcess
+    get_process.argtypes = ()
+    get_process.restype = wintypes.HANDLE
+    process = get_process()
+    enumerate_modules = ctypes.WinDLL('psapi', use_last_error=True).EnumProcessModules
+    enumerate_modules.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.HMODULE),
+                                 wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    enumerate_modules.restype = wintypes.BOOL
+    get_filename = kernel.GetModuleFileNameW
+    get_filename.argtypes = (wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD)
+    get_filename.restype = wintypes.DWORD
+    capacity = 256
+    while True:
+        modules = (wintypes.HMODULE * capacity)()
+        needed = wintypes.DWORD()
+        if not enumerate_modules(process, modules, ctypes.sizeof(modules), ctypes.byref(needed)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if needed.value <= ctypes.sizeof(modules):
+            break
+        capacity = needed.value // ctypes.sizeof(wintypes.HMODULE) + 32
+    names = set()
+    for module in modules[:needed.value // ctypes.sizeof(wintypes.HMODULE)]:
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = get_filename(module, buffer, len(buffer))
+        if length:
+            names.add(Path(buffer.value).name)
+    return sorted(names, key=str.casefold)
+
+
+def rgb_array(image, np):
+    """Expose RGB pixels for read-only recognition without a redundant copy."""
+    return np.asarray(image if image.mode == 'RGB' else image.convert('RGB'))
+
+
+def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False, smoke_report=None):
     from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
-    from PIL import Image
     import cv2
     import numpy as np
     user32 = ctypes.windll.user32
@@ -1189,7 +1251,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             if image is None:
                 self.image = None
             else:
-                rgb = image.convert('RGB')
+                rgb = image if image.mode == 'RGB' else image.convert('RGB')
                 self.image = G.QImage(rgb.tobytes(), rgb.width, rgb.height, rgb.width*3, G.QImage.Format.Format_RGB888).copy()
             # The main preview follows its available space. Dialogs use a fixed
             # scale, initialized once after their layout has been displayed.
@@ -1493,12 +1555,17 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 for key,field in fields.items(): field.setValue(ADVANCED_DEFAULTS[key])
             reset.clicked.connect(restore_defaults)
             buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
-            if dialog.exec()==W.QDialog.DialogCode.Accepted:
-                self.advanced=apply_advanced_settings({key:field.value() for key,field in fields.items()})
-                # Threshold edits must also update the preview, not just future clicks.
-                if self.reference is not None: self.show_matches()
-                self.persist()
-                self.write('Advanced settings saved.')
+            try:
+                if dialog.exec()==W.QDialog.DialogCode.Accepted:
+                    self.advanced=apply_advanced_settings({key:field.value() for key,field in fields.items()})
+                    # Threshold edits must also update the preview, not just future clicks.
+                    if self.reference is not None: self.show_matches()
+                    self.persist()
+                    self.write('Advanced settings saved.')
+            finally:
+                # A parent-owned dialog is otherwise retained until the main
+                # window closes, along with its widgets and connected callbacks.
+                dialog.deleteLater()
 
         def browse(self):
             directory=W.QFileDialog.getExistingDirectory(self,'Download directory',self.path.text(), W.QFileDialog.Option.ShowDirsOnly | W.QFileDialog.Option.DontUseNativeDialog)
@@ -1675,7 +1742,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 elif not (8<=w<=320 and 6<=h<=160):
                     reason='A download pattern must be 8–320 pixels wide and 6–160 pixels high (original image size).'
                 else:
-                    patch=np.array(state['image'].crop((x1,y1,x2,y2)).convert('RGB'))
+                    patch=rgb_array(state['image'].crop((x1,y1,x2,y2)), np)
                     # MatchTemplate uses color; check spatial contrast per channel,
                     # not a grayscale conversion which can discard color edges.
                     contrast=float(np.max(patch.astype(np.float32).std(axis=(0,1))))
@@ -1725,9 +1792,16 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             if mode=='pattern':
                 capture_btn=W.QPushButton('Capture current view'); capture_btn.clicked.connect(recapture); row.addWidget(capture_btn)
             row.addStretch(); row.addWidget(cancel); row.addWidget(confirm); confirm.clicked.connect(dialog.accept)
-            if dialog.exec()!=W.QDialog.DialogCode.Accepted or state['selection'] is None:
-                return None
-            return state
+            try:
+                if dialog.exec()!=W.QDialog.DialogCode.Accepted or state['selection'] is None:
+                    return None
+                return state
+            finally:
+                capture_timer.stop()
+                initial_fit.stop()
+                # Release the full-size QImage and callbacks, including their
+                # references to old screenshots, after the modal loop exits.
+                dialog.deleteLater()
 
         def reset_selection(self):
             if self.chat is None: return
@@ -1743,7 +1817,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.region=region
             x,y,w,h=region; l,t,_,_=self.capture_bounds
             self.image=self.chat.crop((x-l,y-t,x-l+w,y-t+h))
-            self.reference=np.array(self.image.convert('RGB'))
+            self.reference=rgb_array(self.image, np)
             self.show_matches()
 
         def show_matches(self):
@@ -1765,11 +1839,11 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             state=self.selection_dialog('pattern',replace)
             if state is None: return
             x1,y1,x2,y2=state['selection']
-            patch=np.array(state['image'].crop((x1,y1,x2,y2)).convert('RGB'))
+            patch=rgb_array(state['image'].crop((x1,y1,x2,y2)), np)
             proposed=list(self.template)
             if replace is None: proposed.append(patch)
             else: proposed[replace]=patch
-            self.template=tuple(proposed); self.chat=state['chat']; self.image=state['image']; self.reference=np.array(self.image.convert('RGB'))
+            self.template=tuple(proposed); self.chat=state['chat']; self.image=state['image']; self.reference=rgb_array(self.image, np)
             self.refresh_patterns(); self.show_matches()
 
         def remove_pattern(self):
@@ -1839,7 +1913,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                             if user32.GetForegroundWindow()==self.hwnd and window_bounds(user32,self.hwnd)==self.bounds:
                                 chat=screen.crop(self.capture_bounds).convert('RGB')
                                 image=screen.crop((x,y,x+w,y+h)).convert('RGB')
-                                reference=np.array(image.convert('RGB'))
+                                reference=rgb_array(image, np)
                                 preview=(chat,image,reference,all_matches(reference,self.template,cv2,np))
                     except Exception:
                         self.events.put(('log','Could not refresh the preview automatically.'))
@@ -1892,9 +1966,79 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
         app.setPalette(palette); app.setStyleSheet(DARK_STYLESHEET)
     window=App(); window.setWindowIcon(icon); window.show()
     if smoke_test:
+        from PIL import Image
+
         app.processEvents()
         if window.windowTitle() != window_title_text() or window.windowIcon().pixmap(32, 32).isNull():
             raise RuntimeError('Application metadata or icon smoke test failed.')
+        memory = {'startup': windows_memory_sample()}
+        native_startup = windows_loaded_modules()
+        # Exercise the actual image pipeline with a representative synthetic
+        # desktop-size screenshot. No Telegram account or downloads required.
+        rng = np.random.default_rng(42)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        pattern = rng.integers(0, 256, (24, 80, 3), dtype=np.uint8)
+        frame[100:124, 200:280] = pattern
+        window.chat = window.image = Image.fromarray(frame)
+        window.reference = rgb_array(window.image, np)
+        window.template = (pattern,)
+        window.matches = all_matches(window.reference, window.template, cv2, np)
+        if [match[1:] for match in window.matches] != [(200, 100, 80, 24)]:
+            raise RuntimeError('Frozen template recognition smoke test failed.')
+        ok, encoded = cv2.imencode('.png', cv2.cvtColor(pattern, cv2.COLOR_RGB2BGR))
+        if not ok or not np.array_equal(cv2.cvtColor(cv2.imdecode(encoded, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB), pattern):
+            raise RuntimeError('Frozen PNG codec smoke test failed.')
+        window.canvas.set_image(window.image, window.matches)
+        window.refresh_patterns()
+        app.processEvents()
+        memory['recognition_and_preview'] = windows_memory_sample()
+        # Closing and reopening modal dialogs must not accumulate hidden widgets
+        # or retained screenshots. Exercise both modal paths repeatedly.
+        zoom_samples = []
+        callback_errors = []
+
+        def close_modal():
+            modal = app.activeModalWidget()
+            if not isinstance(modal, W.QDialog):
+                callback_errors.append('The expected modal dialog was not active.')
+                for child in window.findChildren(W.QDialog):
+                    child.reject()
+                return
+            try:
+                views = modal.findChildren(Preview)
+                if views:
+                    views[0].set_zoom(MAX_PREVIEW_ZOOM)
+                    app.processEvents()
+                    if views[0].zoom_scale != MAX_PREVIEW_ZOOM:
+                        raise RuntimeError('Maximum zoom was not applied.')
+                    zoom_samples.append(windows_memory_sample())
+            except Exception as exc:
+                callback_errors.append(str(exc))
+            finally:
+                modal.reject()
+
+        for _ in range(5):
+            C.QTimer.singleShot(50, close_modal)
+            window.selection_dialog('pattern')
+            C.QTimer.singleShot(50, close_modal)
+            window.settings_dialog()
+            C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
+            app.processEvents()
+            if window.findChildren(W.QDialog):
+                raise RuntimeError('Closed dialogs were retained by the main window.')
+        if callback_errors or len(zoom_samples) != 5:
+            raise RuntimeError(f'Modal zoom smoke test failed: {callback_errors}; samples={len(zoom_samples)}')
+        memory['zoom_800_percent'] = max(zoom_samples, key=lambda sample: sample['private_bytes'])
+        memory['after_repeated_dialogs'] = windows_memory_sample()
+        qt_modules = sorted(name for name in sys.modules if name.startswith('PySide6.Qt'))
+        if set(qt_modules) - {'PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets'}:
+            raise RuntimeError(f'Unexpected Qt Python modules loaded: {qt_modules}')
+        if smoke_report is not None:
+            smoke_report.write_text(json.dumps({'memory': memory, 'qt_modules': qt_modules,
+                'qt_platform': app.platformName(), 'native_modules_at_startup': native_startup,
+                'native_modules_after_workload': windows_loaded_modules(),
+                'checks': ['metadata', 'icon', 'template matching', 'PNG round trip',
+                'preview', '800% zoom', 'repeated dialog disposal']}, indent=2), encoding='utf-8')
         window.close()
         return 0
     if USE_DARK_THEME:
@@ -1914,6 +2058,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
 def entrypoint():
     """Launch the application without installing or updating dependencies."""
     smoke_test = '--smoke-test' in sys.argv[1:]
+    report = None
     try:
         if '--version' in sys.argv[1:]:
             if sys.stdout is not None:
@@ -1927,9 +2072,10 @@ def entrypoint():
             pass
         if smoke_test:
             # Never read or overwrite a user's portable settings during a build check.
-            os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+            os.environ.setdefault('QT_QPA_PLATFORM', 'windows')
+            report = Path(sys.argv[sys.argv.index('--smoke-report') + 1]) if '--smoke-report' in sys.argv else None
             with tempfile.TemporaryDirectory(prefix='tdfd-smoke-') as directory:
-                return run_gui(Path(directory) / SETTINGS_FILENAME, smoke_test=True)
+                return run_gui(Path(directory) / SETTINGS_FILENAME, smoke_test=True, smoke_report=report)
         return run_gui()
     except KeyboardInterrupt:
         return 0
@@ -1937,6 +2083,8 @@ def entrypoint():
         error = traceback.format_exc()
         if sys.stderr is not None:
             print(error, file=sys.stderr, flush=True)
+        if smoke_test and report is not None:
+            report.write_text(json.dumps({'error': error}, indent=2), encoding='utf-8')
         if os.name == 'nt' and not smoke_test:
             ctypes.windll.user32.MessageBoxW(None, error, f'{APP_NAME} — Error', 0x10)
         return 1

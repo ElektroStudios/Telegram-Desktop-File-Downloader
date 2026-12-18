@@ -31,3 +31,12 @@ jobs:
           name: Telegram-Desktop-File-Downloader-win-x64
           path: dist/Telegram-Desktop-File-Downloader-*-win-x64.zip
           if-no-files-found: error
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Telegram-Desktop-File-Downloader-build-diagnostics
+          path: |
+            build/distribution-report.json
+            build/smoke-report.json
+          if-no-files-found: ignore
