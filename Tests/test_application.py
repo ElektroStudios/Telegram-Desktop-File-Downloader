@@ -494,6 +494,50 @@ class SplitterLayoutTests(unittest.TestCase):
         self.assertEqual(app.restored_splitter_sizes({'splitter_sizes': [10, 0]}), [100, 100])
 
 
+class AutomationStatsTests(unittest.TestCase):
+    def test_initial_and_reset_statistics(self):
+        stats = app.AutomationStats()
+        self.assertEqual(stats.labels(100), ('Downloaded: 0', 'Active: 00:00:00'))
+        stats.begin(100)
+        stats.confirm(1234)
+        stats.finish(105)
+        self.assertEqual(stats.labels(200), ('Downloaded: 1,234', 'Active: 00:00:05'))
+        stats.begin(250)
+        self.assertEqual(stats.labels(250), ('Downloaded: 0', 'Active: 00:00:00'))
+
+    def test_elapsed_excludes_pauses_and_freezes_at_finish(self):
+        stats = app.AutomationStats()
+        stats.begin(10)
+        stats.pause(20)
+        stats.pause(25)
+        self.assertEqual(stats.labels(80), ('Downloaded: 0', 'Active: 00:00:10'))
+        stats.resume(90)
+        stats.resume(92)
+        self.assertEqual(stats.elapsed_seconds(95), 15)
+        stats.finish(100)
+        stats.finish(120)
+        stats.resume(150)
+        self.assertEqual(stats.elapsed_seconds(200), 20)
+
+    def test_count_is_monotonic_and_uses_english_grouping(self):
+        stats = app.AutomationStats()
+        stats.begin(0)
+        stats.confirm(1234567)
+        stats.confirm(1234566)
+        stats.confirm(1234567)
+        self.assertEqual(stats.labels(100*3600+61), ('Downloaded: 1,234,567', 'Active: 100:01:01'))
+        stats.finish(100*3600+61)
+        stats.confirm(1234568)
+        self.assertEqual(stats.completed, 1234567)
+
+    def test_stopping_while_paused_keeps_active_time(self):
+        stats = app.AutomationStats()
+        stats.begin(10)
+        stats.pause(15)
+        stats.finish(100)
+        self.assertEqual(stats.labels(500), ('Downloaded: 0', 'Active: 00:00:05'))
+
+
 class RegressionTests(unittest.TestCase):
     def test_settings_writer_does_not_rewrite_unchanged_data(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -186,7 +186,10 @@ QWidget { background-color: #202327; color: #e8ebee; font-family: "Segoe UI"; fo
 QLabel { background: transparent; }
 QLabel#heading { font-size: 22px; font-weight: 600; color: #ffffff; }
 QLabel#hint { color: #a7b3bd; }
-QLabel#status { font-size: 15px; font-weight: 600; color: #e9f2f7; }
+QStatusBar { background-color: #1b1e22; border-top: 1px solid #454b51; }
+QStatusBar::item { border: none; }
+QStatusBar QLabel { font-size: 12px; color: #c9d2da; }
+QStatusBar QLabel#status { font-weight: 600; color: #e9f2f7; }
 QPushButton, QComboBox, QLineEdit, QDoubleSpinBox, QSpinBox {
     border: 1px solid #50565e; border-radius: 6px; padding: 6px 9px;
     min-height: 19px;
@@ -814,7 +817,53 @@ def stationary_frame(old, new, cv2, np):
     return sum(v < SCROLL_TILE_DIFFERENCE for v in values)/len(values) >= SCROLL_UNCHANGED_FRACTION
 
 
-def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, directory, emit, direction=DEFAULT_SCROLL_DIRECTION, stop_event=None):
+class AutomationStats:
+    """Per-run confirmed file count and monotonic active time, excluding pauses."""
+
+    def __init__(self):
+        self.completed = 0
+        self._elapsed = 0.0
+        self._active_since = None
+        self._running = False
+
+    def begin(self, now):
+        self.completed = 0
+        self._elapsed = 0.0
+        self._active_since = now
+        self._running = True
+
+    def pause(self, now):
+        if self._active_since is not None:
+            self._elapsed += max(0.0, now - self._active_since)
+            self._active_since = None
+
+    def resume(self, now):
+        if self._running and self._active_since is None:
+            self._active_since = now
+
+    def finish(self, now):
+        self.pause(now)
+        self._running = False
+
+    def confirm(self, count):
+        if self._running:
+            self.completed = max(self.completed, count)
+
+    def elapsed_seconds(self, now):
+        return self._elapsed + (max(0.0, now - self._active_since)
+                                if self._active_since is not None else 0.0)
+
+    def labels(self, now):
+        hours, remainder = divmod(int(self.elapsed_seconds(now)), 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f'Downloaded: {self.completed:,}', f'Active: {hours:02d}:{minutes:02d}:{seconds:02d}'
+
+
+def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, directory, emit, direction=DEFAULT_SCROLL_DIRECTION, stop_event=None, on_progress=None):
+    def progress(kind, value=None):
+        if on_progress is not None:
+            on_progress(kind, value, time.monotonic())
+
     wheel_ticks, direction = scroll_parameters(direction)
     x1, y1, width, height = region
     x2, y2 = x1 + width, y1 + height
@@ -837,6 +886,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                     raise RuntimeError('Telegram was closed. Capture its window again.')
                 if user32.GetForegroundWindow() != hwnd or (hasattr(user32, 'IsIconic') and user32.IsIconic(hwnd)):
                     if not paused:
+                        progress('paused')
                         emit('Paused: Telegram is not in the foreground. Return to Telegram to resume. No clicks will be sent.')
                         paused = True
                         focus_generation += 1
@@ -849,6 +899,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                     if ready_since is None:
                         ready_since = time.monotonic()
                     if time.monotonic() - ready_since >= FOCUS_RESUME_DELAY:
+                        progress('running')
                         emit('Telegram is in the foreground again. Resuming automatically.')
                         return
                 time.sleep(ABORT_POLL_INTERVAL)
@@ -954,6 +1005,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
             emit(f'No saved pattern currently visible. Searching {direction} messages.')
         elif matched != expected:
             emit('Control positions changed. Using live detections instead of the previous coordinates.')
+        progress('running')
         emit(f'Started. Scroll direction: {direction}. Global stop: {ABORT_HOTKEY_LABEL}. Unlocked confirmation: {FILE_UNLOCK_CONFIRM_SECONDS:g} s; post-download delay: {DOWNLOAD_DELAY:g} s.')
         while True:
             current = frame()
@@ -999,6 +1051,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 if path is None:
                     raise RuntimeError('The current download could not be confirmed. No additional downloads were started.')
                 completed += 1
+                progress('downloaded', completed)
                 unchanged = 0
                 emit(f'[{completed}] {path.name}')
                 wait(DOWNLOAD_DELAY)
@@ -1487,7 +1540,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.selected.emit(*(bounds or (0,0,0,0)))
             event.accept()
 
-    class App(W.QWidget):
+    class App(W.QMainWindow):
         def __init__(self):
             super().__init__()
             self.setWindowTitle(window_title_text())
@@ -1509,7 +1562,9 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.replace_index=None
             self.hwnd=self.bounds=self.capture_bounds=self.region=None
             self.matches=[]; self.events=queue.Queue(); self.running=False; self.capture_pending=False
-            layout=W.QVBoxLayout(self)
+            self.stats=AutomationStats()
+            central=W.QWidget(self); self.setCentralWidget(central)
+            layout=W.QVBoxLayout(central)
             layout.setContentsMargins(14,12,14,12); layout.setSpacing(9)
             self.splitter=GripSplitter(C.Qt.Orientation.Horizontal)
             self.splitter.setChildrenCollapsible(False)
@@ -1530,19 +1585,9 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 group=W.QGroupBox(title); inner=W.QVBoxLayout(group)
                 inner.setSpacing(8); panel.addWidget(group); return inner
             setup=section('1. Download destination')
-            destination_row = W.QHBoxLayout(); setup.addLayout(destination_row)
             destination_label = W.QLabel('Save files to (Telegram download folder)')
             destination_label.setWordWrap(True)
-            destination_row.addWidget(destination_label, 1)
-            # A compact project link in an existing row, without a separate About panel.
-            link_color = '#70baff' if USE_DARK_THEME else '#005ea8'
-            self.github_link = W.QLabel(f'<a href="{PROJECT_URL}" style="color: {link_color};">GitHub</a>')
-            self.github_link.setTextFormat(C.Qt.TextFormat.RichText)
-            self.github_link.setTextInteractionFlags(C.Qt.TextInteractionFlag.LinksAccessibleByMouse |
-                                                     C.Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
-            self.github_link.setOpenExternalLinks(True)
-            self.github_link.setToolTip(f'Open the project repository in your browser: {PROJECT_URL}')
-            destination_row.addWidget(self.github_link)
+            setup.addWidget(destination_label)
             row=W.QHBoxLayout(); setup.addLayout(row)
             self.path=W.QLineEdit(str(default_directory)); row.addWidget(self.path,1)
             self.browse_btn=self.button(row,'Browse…',self.browse)
@@ -1580,7 +1625,33 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.autoscroll_check=W.QCheckBox('Auto scroll'); self.autoscroll_check.setChecked(True); log_options.addWidget(self.autoscroll_check)
             log_options.addStretch(1)
             self.log=W.QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMinimumHeight(150); self.log.setMaximumHeight(230); self.log.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAsNeeded); self.log.setMaximumBlockCount(0); log_layout.addWidget(self.log)
-            self.status=W.QLabel('Ready. Capture Telegram to begin.'); self.status.setWordWrap(True); self.status.setObjectName('status'); log_layout.addWidget(self.status)
+            # Application-wide information belongs outside the workflow groups
+            # and the scroll area, so it remains visible throughout automation.
+            self.status_bar=W.QStatusBar(self)
+            self.status_bar.setSizeGripEnabled(False)
+            self.setStatusBar(self.status_bar)
+            self.status=W.QLabel('Ready'); self.status.setObjectName('status')
+            self.status.setToolTip('Capture Telegram to begin.')
+            self.status.setSizePolicy(W.QSizePolicy.Policy.Ignored, W.QSizePolicy.Policy.Preferred)
+            self.download_count=W.QLabel()
+            self.active_time=W.QLabel()
+            self.download_count.setContentsMargins(4,0,4,0)
+            self.active_time.setContentsMargins(4,0,4,0)
+            self.download_count.setToolTip('Files confirmed on disk during the current or most recent automation run.')
+            self.active_time.setToolTip('Active time of the current or most recent automation run, excluding pauses.')
+            self.status_bar.addWidget(self.status, 1)
+            self.status_bar.addPermanentWidget(self.download_count)
+            self.status_bar.addPermanentWidget(self.active_time)
+            link_color = '#70baff' if USE_DARK_THEME else '#005ea8'
+            self.github_link = W.QLabel(f'<a href="{PROJECT_URL}" style="color: {link_color};">GitHub</a>')
+            self.github_link.setTextFormat(C.Qt.TextFormat.RichText)
+            self.github_link.setTextInteractionFlags(C.Qt.TextInteractionFlag.LinksAccessibleByMouse |
+                                                     C.Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+            self.github_link.setOpenExternalLinks(True)
+            self.github_link.setToolTip(f'Open the project repository in your browser: {PROJECT_URL}')
+            self.github_link.setContentsMargins(6,0,6,0)
+            self.status_bar.addPermanentWidget(self.github_link)
+            self.refresh_statistics()
             panel.addStretch(1)
             self.restore_settings()
             self.loading_settings=False
@@ -1593,6 +1664,16 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.splitter.splitterMoved.connect(lambda *_: self.settings_timer.start(400))
             self.update_actions()
             self.timer=C.QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(100)
+
+        def set_status(self, text, detail=None):
+            self.status.setText(text)
+            self.status.setToolTip(detail or text)
+
+        def refresh_statistics(self):
+            count, elapsed = self.stats.labels(time.monotonic())
+            for label, text in ((self.download_count, count), (self.active_time, elapsed)):
+                if label.text() != text:
+                    label.setText(text)
 
         def button(self,row,text,callback):
             button=W.QPushButton(text); button.clicked.connect(callback); row.addWidget(button); return button
@@ -1801,7 +1882,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     self.set_region(region)
                 else:
                     self.region=self.reference=None; self.image=self.chat; self.stage='empty'; self.canvas.set_image(self.chat)
-                self.status.setText('Ready' if self.region is not None else 'Waiting for chat area selection.')
+                self.set_status('Ready' if self.region is not None else 'Select chat area')
                 self.write(f'Window captured. {len(self.template)} existing pattern(s) retained.' + (' Message area reused.' if region is not None else ' Select the message area.'))
             except Exception as exc:
                 error=str(exc)
@@ -1817,7 +1898,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 W.QMessageBox.critical(self,'Capture',error)
             elif self.region is None:
                 self.reset_selection()
-                self.status.setText('Ready' if self.region is not None else 'Waiting for chat area selection.')
+                self.set_status('Ready' if self.region is not None else 'Select chat area')
 
         def selection_dialog(self, mode, replace=None):
             """Keep the old region and patterns until the dialog is accepted."""
@@ -1968,6 +2049,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.stage='preview'
             self.detail.setText(f'Chat area selected. {len(self.matches)} download button(s) detected in the preview.' if self.template else 'Chat area selected. Click Add download button to teach the first button.')
             self.canvas.set_image(self.image,self.matches); self.update_actions(); self.persist()
+            if not self.running: self.set_status('Ready')
 
         def reset_button(self):
             index=self.pattern_list.currentRow()
@@ -2013,8 +2095,10 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             if answer!=W.QMessageBox.StandardButton.Yes: return
             self.persist()
             self.stop_event.clear()
+            self.stats.begin(time.monotonic())
+            self.refresh_statistics()
             self.running=True; self.update_actions()
-            self.status.setText('Starting automation…')
+            self.set_status('Starting automation…')
             self.write('Starting automation. The interface remains open; use Stop automation or the global hotkey to cancel.')
             C.QTimer.singleShot(0,lambda:self.prepare_start(directory,direction))
 
@@ -2022,31 +2106,41 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             if not self.running: return
             self.stop_event.set()
             self.stop_btn.setEnabled(False)
-            self.status.setText('Stopping automation…')
+            self.set_status('Stopping automation…')
             self.write('Stop requested. Telegram may continue a transfer that has already started.')
 
         def prepare_start(self,directory,direction):
             if self.stop_event.is_set():
-                self.events.put(('done',('Automation stopped by the user.',None))); return
+                self.events.put(('progress',('finished',None,time.monotonic())))
+                self.events.put(('stopped',('Automation stopped by the user.',None))); return
             self.activate()
             C.QTimer.singleShot(round(WINDOW_SETTLE_DELAY*1000),lambda:self.launch(directory,direction))
 
         def launch(self,directory,direction):
             if self.stop_event.is_set():
-                self.events.put(('done',('Automation stopped by the user.',None))); return
-            cv2,np=recognition_backend()
-            templates=self.recognition_templates(np)
-            if self.reference is None:
-                self.reference=rgb_array(self.image,np)
+                self.events.put(('progress',('finished',None,time.monotonic())))
+                self.events.put(('stopped',('Automation stopped by the user.',None))); return
+            try:
+                cv2,np=recognition_backend()
+                templates=self.recognition_templates(np)
+                if self.reference is None:
+                    self.reference=rgb_array(self.image,np)
+            except Exception as exc:
+                self.events.put(('log',traceback.format_exc()))
+                self.events.put(('progress',('finished',None,time.monotonic())))
+                self.events.put(('error',(str(exc),None)))
+                return
             def worker():
                 kind,msg='done','Finished scanning the chat.'
                 try:
-                    automate(gui,cv2,np,user32,self.hwnd,self.bounds,self.region,templates,self.reference,directory,lambda s:self.events.put(('log',s)),direction=direction,stop_event=self.stop_event)
+                    automate(gui,cv2,np,user32,self.hwnd,self.bounds,self.region,templates,self.reference,directory,lambda s:self.events.put(('log',s)),direction=direction,stop_event=self.stop_event,
+                             on_progress=lambda kind,value,now:self.events.put(('progress',(kind,value,now))))
                 except (UserAbort,gui.FailSafeException,KeyboardInterrupt):
-                    msg='Automation stopped by the user.'
+                    kind,msg='stopped','Automation stopped by the user.'
                 except Exception as exc:
                     self.events.put(('log',traceback.format_exc())); kind,msg='error',str(exc)
                 finally:
+                    self.events.put(('progress',('finished',None,time.monotonic())))
                     # No more automation or registered hotkeys at this point. Refresh
                     # the preview while Telegram is still foreground and unobstructed.
                     preview=None
@@ -2070,12 +2164,25 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     kind,payload=self.events.get_nowait()
                     if kind=='log':
                         self.write(payload)
-                        if not self.stop_event.is_set():
-                            if payload.startswith('Paused:'): self.status.setText('Paused — return to Telegram to resume.')
-                            elif payload.startswith('Telegram is in the foreground again') or payload.startswith('Started.'): self.status.setText('Automation running.')
+                        continue
+                    if kind=='progress':
+                        event,value,now=payload
+                        if event=='downloaded': self.stats.confirm(value)
+                        elif event=='paused':
+                            self.stats.pause(now)
+                            if not self.stop_event.is_set():
+                                self.set_status('Paused', 'Return to Telegram to resume automatically.')
+                        elif event=='running':
+                            self.stats.resume(now)
+                            if not self.stop_event.is_set(): self.set_status('Automation running')
+                        elif event=='finished': self.stats.finish(now)
                         continue
                     msg,preview=payload; self.write(msg)
-                    self.running=False; self.stage='preview'; self.status.setText(msg)
+                    self.stats.finish(time.monotonic())
+                    self.running=False; self.stage='preview'
+                    summary = ('Automation failed' if kind=='error' else
+                               'Automation stopped' if kind=='stopped' else 'Automation completed')
+                    self.set_status(summary, msg)
                     if preview is not None:
                         self.chat,self.image,self.reference,self.matches=preview
                         self.canvas.set_image(self.image,self.matches)
@@ -2086,6 +2193,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     # Keep the window in its existing Z-order; the log and status show the result.
                     # Do not steal focus from Telegram or another application.
             except queue.Empty: pass
+            self.refresh_statistics()
 
         def closeEvent(self,event):
             if self.running or self.capture_pending: event.ignore()
@@ -2125,8 +2233,30 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             raise RuntimeError('Main window splitter stretch policy smoke test failed.')
         if any(label.objectName() in ('heading', 'subtitle') for label in window.findChildren(W.QLabel)):
             raise RuntimeError('Redundant main window header was retained.')
-        if (PROJECT_URL not in window.github_link.text() or not window.github_link.openExternalLinks()):
-            raise RuntimeError('Project repository link smoke test failed.')
+        if (PROJECT_URL not in window.github_link.text() or not window.github_link.openExternalLinks()
+                or window.github_link.parentWidget() is not window.statusBar()):
+            raise RuntimeError('Project repository status-bar link smoke test failed.')
+        if (window.statusBar().isSizeGripEnabled() or window.status.parentWidget() is not window.statusBar()
+                or window.controls_scroll.isAncestorOf(window.statusBar())
+                or window.download_count.text() != 'Downloaded: 0' or window.active_time.text() != 'Active: 00:00:00'):
+            raise RuntimeError('Status bar layout or initial statistics smoke test failed.')
+        # Exercise structured progress events without touching Telegram or disk.
+        now=time.monotonic()
+        window.stats.begin(now-3661)
+        window.events.put(('progress',('downloaded',1234,now)))
+        window.events.put(('progress',('paused',None,now)))
+        window.poll()
+        if (window.status.text() != 'Paused' or window.download_count.text() != 'Downloaded: 1,234'
+                or window.active_time.text() != 'Active: 01:01:01'):
+            raise RuntimeError('Status bar count, active time or pause smoke test failed.')
+        window.events.put(('progress',('running',None,now+1)))
+        window.events.put(('progress',('finished',None,now+3)))
+        window.events.put(('stopped',('Automation stopped by the user.',None)))
+        window.poll()
+        if window.status.text() != 'Automation stopped' or window.active_time.text() != 'Active: 01:01:03':
+            raise RuntimeError('Status bar stop and resume smoke test failed.')
+        window.stats=AutomationStats(); window.refresh_statistics(); window.set_status('Ready')
+        window.stage='empty'
         memory = {'startup': windows_memory_sample()}
         native_startup = windows_loaded_modules()
         if 'numpy' in sys.modules or 'cv2' in sys.modules:
@@ -2249,7 +2379,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                   'checks': ['metadata', 'icon', 'splitter layout', 'lazy backend', 'capture without patterns', 'saved pattern preview',
                              'thread limits', 'template matching', 'PNG round trip',
                              'preview', 'centered button zoom', 'cursor-anchored wheel zoom',
-                             'selection dialog grip', 'project link', '800% zoom', 'repeated dialog disposal']}
+                             'selection dialog grip', 'status bar', 'automation statistics', 'project link', '800% zoom', 'repeated dialog disposal']}
         window.close()
         return result
     if USE_DARK_THEME:

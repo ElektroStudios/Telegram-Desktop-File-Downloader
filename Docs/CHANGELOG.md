@@ -31,7 +31,9 @@
 - Eliminate verified identical NumPy DLL duplicates when no other retained binary needs the root copy; retain the wheel-relative DLL directory.
 - Expand frozen memory diagnostics to isolate startup, saved pattern rendering and numerical library initialization.
 
-- Remove the redundant main-window title and subtitle; add a compact GitHub repository link to the existing download destination row.
+- Remove the redundant main-window title and subtitle.
 - Simplify the selection-dialog zoom controls, preserve the viewport center during button zoom and the cursor position during wheel zoom, and remove the resize grip that overlaps confirmation buttons.
+
+- Move the GitHub repository link to a fixed application status bar, alongside automation state, confirmed file count (en-US formatting) and active elapsed time excluding pauses.
 
 This entry describes the initial version being prepared. It is not a record of a published release.
