@@ -16,7 +16,7 @@
     <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/graphs/contributors"><img src="https://img.shields.io/github/contributors/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%A5%20Contributors" alt="Contributors"></a>&nbsp;
     <a href="https://github.com/ElektroStudios"><img src="https://img.shields.io/github/followers/ElektroStudios.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%A4%20Followers" alt="Followers"></a>&nbsp;
     <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/watchers"><img src="https://img.shields.io/github/watchers/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%80%20Watchers" alt="Watchers"></a>
-    <a href="https://github.com/sponsors/ElektroStudios"><img src="https://img.shields.io/github/sponsors/ElektroStudios.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%92%96%20Sponsors" alt="Sponsors"></a>&nbsp;
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/sponsors"><img src="https://img.shields.io/github/sponsors/ElektroStudios.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%92%96%20Sponsors" alt="Sponsors"></a>&nbsp;
     <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/stargazers"><img src="https://img.shields.io/github/stars/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%E2%AD%90%20Stars" alt="Stars"></a>
   <br>
   <br>
@@ -42,9 +42,9 @@
 
 ## 👋 Introduction
 
-**Telegram Desktop File Downloader (TDFD)** automates repetitive file downloads from the visible interface of the official Telegram Desktop client. It recognizes download controls from screenshots, clicks them and scrolls through chat history in the selected direction. It monitors the normal download folder and waits for each transfer to complete before proceeding.
+**Telegram Desktop File Downloader (TDFD)** automates repetitive file downloads directly from the official Telegram Desktop client on Windows. It detects download buttons from screenshots, clicks them sequentially, monitors the download folder until each transfer finishes, and scrolls through the chat history automatically.
 
-The application uses your existing Telegram Desktop session. It does not require Telegram API credentials, read the private Telegram cache, access message contents through MTProto or change a chat's permissions. Use it only to save files you are authorized to download through the official client.
+Because it operates on your active Telegram Desktop window, it does not require Telegram API credentials, MTProto access, or reading Telegram's private cache.
 
 ## 🖼️ Screenshots
 
@@ -59,92 +59,69 @@ The application uses your existing Telegram Desktop session. It does not require
 
 ## 🤖 Features
 
-- Visual recognition of text `DOWNLOAD` links, circular download icons and multiple user-defined patterns.
-- Dark Qt interface with a resizable splitter, zoomable selection dialogs and live activity log.
-- Scroll upward toward older messages or downward toward newer messages.
-- Sequential downloads with native Windows directory notifications and exclusive file-handle checks; no repeated full-directory scans.
-- Configurable matching thresholds, delays, timeouts and scrolling behavior.
-- Global emergency stop (`Ctrl+Alt+F10`), GUI stop button and pause/resume on loss/regain of focus.
-- Persistent download folder, visual patterns, chat region, settings and interface geometry.
-- Portable Windows executable with bundled dependencies and no console window.
+- Visual recognition of `DOWNLOAD` links, circular download icons, and multiple user-defined button patterns.
+- Dark Qt interface with a resizable splitter, zoomable selection dialogs, and a live activity log.
+- Scroll upward (older messages) or downward (newer messages).
+- Sequential downloads tracked via native Windows directory notifications and exclusive file-handle checks.
+- Configurable matching thresholds, delays, timeouts, and scrolling behavior.
+- Global emergency stop (`Ctrl+Alt+F10`), GUI stop button, and automatic pause/resume when Telegram loses or regains focus.
+- Persistent configuration for download folder, visual patterns, chat region, settings, and window geometry.
+- Standalone portable Windows x64 executable with all dependencies bundled.
 
 ## 📝 Requirements
 
-- Windows 10 (1809 or later) or Windows 11, x64.
-- Telegram Desktop installed and signed in, with files that can be saved to a regular local directory.
-- Python is **not required** for the portable executable. Building from source requires Python 3.11 or later (64-bit). The build obtains uv automatically when needed.
+- Windows 10 (1809 or later) or Windows 11 (64-bit).
+- Official Telegram Desktop client installed and signed in.
 
 ## 🚀 Getting Started
 
-1. Once a binary release is available, download the Windows x64 ZIP from the [Releases page](https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest). Extract **all** its contents into a writable folder and run `Telegram Desktop File Downloader.exe`. Keep the `_internal` folder beside it.
-2. Open the desired Telegram chat. Set the application's download directory to the same existing folder configured in Telegram Desktop. Do not select its cache. Finish or cancel any existing Telegram transfers first.
-3. Click **Capture Telegram**. Select the complete chat message area when prompted, excluding the header and message composer.
-4. Click **Add download button…**, draw a rectangle around a complete download control, then click **Save selection**. Repeat for additional types of buttons; use **Capture current view** in the dialog if needed. Review the green matches in the preview.
-5. Choose the scroll direction and click **Start downloads**. Keep Telegram and the utility side by side. Do not move or resize Telegram, change chats or start other transfers while automation is running.
-6. Use **Stop automation** or the global hotkey **Ctrl+Alt+F10** to stop. If Telegram loses focus, automation pauses until it returns to the foreground. An already-started Telegram transfer may continue independently.
+1. Download the latest Windows x64 ZIP from the [Releases page](https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest). Extract all files into a writable folder and run `Telegram Desktop File Downloader.exe` (keep the `_internal` folder beside it).
+2. Open the target Telegram chat and set the app's download folder to match Telegram Desktop's configured download directory. Finish or cancel any active Telegram transfers first.
+3. Click **Capture Telegram** and select the chat message area (excluding the top header and message input box).
+4. Click **Add download button…**, draw a rectangle around a download button, and click **Save selection**. Repeat for any additional button styles; use **Capture current view** inside the dialog if needed.
+5. Choose the scroll direction and click **Start downloads**. Keep Telegram and TDFD side by side—do not move, resize, or switch chats while automation is running.
+6. Press **Stop automation** or `Ctrl+Alt+F10` at any time to stop. If Telegram loses focus, automation pauses automatically until it returns to the foreground.
 
-### Settings and portability
+### Settings and Portability
 
-The file `telegram_desktop_file_downloader.settings.json` is created beside the executable (or beside the source entry script when running from source). It contains user settings and small visual templates, not full chat screenshots. Copy your existing JSON file to the executable's folder to retain your saved configuration. Do not publish it with the source or a release archive.
+Settings and small visual templates are stored in `telegram_desktop_file_downloader.settings.json` beside the executable. Copy this file if you move the application to preserve your configuration.
 
-Use **Advanced settings** to customize recognition, transfer checks and scrolling. **Restore factory defaults** resets advanced parameters without deleting patterns. The default destination is the Windows Downloads folder's `Telegram Desktop` subfolder; change it to match the actual Telegram configuration.
+Use **Advanced settings** to fine-tune recognition thresholds, transfer checks, and scrolling. **Restore factory defaults** resets advanced parameters without removing your saved button patterns.
 
 ## ⚠️ Limitations
 
-- This is visual desktop automation, not a Telegram API client. Changes to Telegram's theme, scaling, chat layout or button appearance may require recapturing patterns.
-- Download completion is inferred from filesystem events, access to the saved file and visual checks. It is not a direct Telegram transfer-status API. A stalled or unconfirmed transfer is not counted as complete merely because its size stopped changing.
-- The initial safety check enumerates existing files once and checks for incompatible open handles; this can take longer in very large directories. Subsequent checks concern only notified paths and active candidates. A lost directory notification stops the run instead of guessing.
-- Telegram's own access restrictions, download limits and naming behavior still apply. The program does not save from the private cache or override restrictions.
-- Files created by other processes in the same folder can make attribution ambiguous. Use a dedicated download folder and avoid concurrent transfers.
-- The application does not maintain a separate history of Telegram message IDs; already downloaded items are skipped when the official client no longer displays a matching download button.
+- **Visual automation:** Changing Telegram's theme, UI scaling, or layout may require recapturing your button patterns.
+- **Filesystem-based tracking:** Download completion is inferred from filesystem events, file-handle access, and visual checks rather than a Telegram API. Use a dedicated download folder and avoid concurrent transfers from other processes.
+- **Telegram restrictions:** Telegram's own access restrictions, download limits, and file-naming rules still apply.
+- **No message-ID history:** Already-downloaded files are skipped simply because Telegram no longer displays a matching download button for them.
 
 ## 🛠️ Build from Source
 
-Install [Python 3.11 or later (64-bit)](https://www.python.org/downloads/windows/) on Windows (choose the Windows installer for x86-64), clone this repository and run the following command from its root:
+Requires [Python 3.11 or later (64-bit)](https://www.python.org/downloads/windows/) on Windows.
+
+Clone the repository and run the build script from the project root:
 
 ```powershell
 py build.py
 ```
 
-The minimum Python version is 3.11. Newer versions are accepted when all pinned dependencies provide compatible Windows x64 binary wheels. The build uses uv with the Python interpreter selected by `py`; it does not download another interpreter or modify your global packages. uv reuses its external dependency cache. No manual uv installation is required: the builder uses uv from PATH if available, otherwise downloads the pinned official Windows x64 release, verifies its SHA-256 and caches the executable under `%LOCALAPPDATA%\TelegramDesktopFileDownloader\BuildTools\uv`. The bootstrap does not require administrator privileges or change PATH.
+The build script bootstraps `uv` automatically (without modifying global packages or `PATH`), creates an isolated environment, runs the unit tests, packages the application with PyInstaller, runs a native GUI/recognition smoke test on the frozen executable, and outputs the portable ZIP archive in `dist/`.
 
-The build script uses a cache-backed, isolated uv environment, installs the requirements, executes the regression tests, packages the GUI with PyInstaller, checks the executable's version resource, runs the frozen executable's native Windows GUI and recognition smoke test, and produces a portable ZIP in `dist/`. All PyInstaller work files, staging files, generated specs and version resources are created in a temporary directory outside the checkout and removed when the build exits normally or raises an exception. Only the release ZIP and diagnostic reports remain in `dist/`. No project virtual environment is created. Existing legacy `.venv-build/` and `build/` directories are not automatically removed.
-
-### Distribution size and memory verification
-
-The runtime uses PySide6 Essentials (Qt Core, Gui and Widgets), OpenCV headless, NumPy and Pillow. No machine-learning framework, Qt Charts, QML interface or video decoder is required.
-
-The build excludes unused Python modules and Pillow AVIF/WebP/color-management/math extensions. It removes unused Qt translation catalogs, alternate platform plugins, image codecs other than ICO (PNG is built into Qt), SVG icon engine, unused touch protocol plugin and software OpenGL rasterizer, and optional native libraries (including Qt Network/SVG, Qt Quick/QML and OpenCV video-I/O FFmpeg) only when no retained binary imports them. Windows platform, application ICO support, native widget style and accessibility remain available. Byte-identical duplicate NumPy DLLs at the bundle root are removed only if no retained consumer outside NumPy requires them; NumPy’s own `numpy.libs` directory remains intact. The frozen executable is tested **after** pruning.
-
-NumPy and OpenCV are loaded on demand, not when starting the GUI, displaying saved pattern thumbnails or selecting a chat area without taught patterns. Patterns remain compatible with existing base64 PNG settings. OpenBLAS is limited to one thread before NumPy loads because this application does not use BLAS linear algebra; OpenCV retains up to four workers for native image recognition. The smoke test measures startup, chat selection without patterns, saved-pattern preview, numerical backend loading and the recognition workload separately.
-
-`dist/reports/distribution-report.json` records the actual unpacked distribution size, file count, largest files, removed and retained optional binaries, loaded native module filenames, Qt imports and process memory at startup, after chat selection without patterns, saved-pattern preview and numerical backend loading, after 1080p recognition, during 800% zoom and after repeated dialog use. `dist/reports/smoke-report.json` records the executable-level test results. The provisional build regression ceilings are 300 MiB of unpacked deployment files and 768 MiB of sampled private memory in that smoke workload (`MAX_BUNDLE_BYTES` and `MAX_SMOKE_PRIVATE_BYTES` in `build.py`). A value of `0` disables the respective build check. These are build checks, not measured release sizes, RAM guarantees or runtime limits. The private-memory ceiling allows headroom above the observed Windows Python 3.11 smoke-test baseline (595.79 MiB private bytes and 119.68 MiB working set during maximum zoom). Private bytes measure committed private memory, not physical RAM residency.
-
-The build environment itself is not shipped. The directory index grows with the number of existing files, and the activity log intentionally has no artificial line limit; actual long-running memory usage depends on the workload.
-
-Expected artifact for the initial version:
-
-```text
-dist/Telegram-Desktop-File-Downloader-1.0.0-win-x64.zip
-```
-
-To run the application directly from source without creating an executable:
+To run the application directly from source:
 
 ```powershell
 $uv = py -B -c "import build; print(build.ensure_uv())"
 & $uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements.txt -- python -B Source\telegram_desktop_file_downloader.py
 ```
 
-To run the tests in an isolated environment with the build requirements:
+To run the test suite:
 
 ```powershell
 $uv = py -B -c "import build; print(build.ensure_uv())"
 & $uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements-build.txt -- python -B -m unittest discover -s Tests -v
 ```
 
-`Source/app_info.py` is the authoritative version for builds. `APP_VERSION` contains four components; the title bar displays the first three and derives process bitness at runtime. The frozen application reads the actual Windows executable version resource.
-
-See [third-party notices](Docs/THIRD_PARTY_NOTICES.md) before publishing binary releases. The CI configurations build and upload artifacts but do not publish releases or tags.
+See [THIRD_PARTY_NOTICES.md](Docs/THIRD_PARTY_NOTICES.md) for bundled third-party license notices.
 
 ## 🔄 Change Log
 
