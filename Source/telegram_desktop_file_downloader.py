@@ -84,7 +84,7 @@ SCROLL_TICKS = 3
 # Delay for Telegram to render newly visible messages after scrolling.
 SCROLL_DELAY = 1.5
 # Stop after this many consecutive visually unchanged scroll attempts.
-MAX_UNCHANGED_SCROLLS = 5
+MAX_UNCHANGED_SCROLLS = 10
 # Safety limit on scrolling per execution. Set to 0 for no limit.
 # Animated content can prevent reliable detection of the oldest visible message.
 MAX_SCROLLS = 10000
@@ -1643,7 +1643,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.status_bar.addPermanentWidget(self.download_count)
             self.status_bar.addPermanentWidget(self.active_time)
             link_color = '#70baff' if USE_DARK_THEME else '#005ea8'
-            self.github_link = W.QLabel(f'<a href="{PROJECT_URL}" style="color: {link_color};">GitHub</a>')
+            self.github_link = W.QLabel(f'<a href="{PROJECT_URL}" style="color: {link_color};">🌐&nbsp;GitHub</a>')
             self.github_link.setTextFormat(C.Qt.TextFormat.RichText)
             self.github_link.setTextInteractionFlags(C.Qt.TextInteractionFlag.LinksAccessibleByMouse |
                                                      C.Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
@@ -2233,7 +2233,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             raise RuntimeError('Main window splitter stretch policy smoke test failed.')
         if any(label.objectName() in ('heading', 'subtitle') for label in window.findChildren(W.QLabel)):
             raise RuntimeError('Redundant main window header was retained.')
-        if (PROJECT_URL not in window.github_link.text() or not window.github_link.openExternalLinks()
+        if (PROJECT_URL not in window.github_link.text() or "🌐&nbsp;GitHub" not in window.github_link.text()
+                or not window.github_link.openExternalLinks()
                 or window.github_link.parentWidget() is not window.statusBar()):
             raise RuntimeError('Project repository status-bar link smoke test failed.')
         if (window.statusBar().isSizeGripEnabled() or window.status.parentWidget() is not window.statusBar()

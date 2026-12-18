@@ -539,6 +539,16 @@ class AutomationStatsTests(unittest.TestCase):
 
 
 class RegressionTests(unittest.TestCase):
+    def test_unchanged_scrolls_factory_default_is_ten(self):
+        self.assertEqual(app.ADVANCED_DEFAULTS["MAX_UNCHANGED_SCROLLS"], 10)
+        self.assertEqual(app.validated_advanced_settings({})["MAX_UNCHANGED_SCROLLS"], 10)
+
+    def test_saved_unchanged_scrolls_setting_is_preserved(self):
+        for value in (5, 15, 100):
+            with self.subTest(value=value):
+                settings = {"advanced_settings": {"MAX_UNCHANGED_SCROLLS": value}}
+                self.assertEqual(app.validated_advanced_settings(settings)["MAX_UNCHANGED_SCROLLS"], value)
+
     def test_settings_writer_does_not_rewrite_unchanged_data(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / app.SETTINGS_FILENAME

@@ -36,4 +36,7 @@
 
 - Move the GitHub repository link to a fixed application status bar, alongside automation state, confirmed file count (en-US formatting) and active elapsed time excluding pauses.
 
+- Increase the default consecutive unchanged-scroll limit from five to ten while preserving saved user overrides.
+- Add a Unicode globe symbol to the GitHub status-bar link.
+
 This entry describes the initial version being prepared. It is not a record of a published release.
