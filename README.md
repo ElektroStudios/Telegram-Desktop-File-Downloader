@@ -52,6 +52,8 @@ Because it operates on your active Telegram Desktop window, it does not require 
 
 ## 🎦 Videos
 
+_This video shows an earlier version of the application_
+
 https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 
 
