@@ -107,6 +107,7 @@ FOCUS_RESUME_DELAY = 0.6
 # =====================================================================
 
 SETTINGS_PATH = application_directory() / SETTINGS_FILENAME
+PROJECT_URL = "https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader"
 
 # User-facing runtime settings. The hardcoded values above remain the factory
 # defaults; persisted values are validated before they are applied. Internal
@@ -184,7 +185,7 @@ DARK_STYLESHEET = """
 QWidget { background-color: #202327; color: #e8ebee; font-family: "Segoe UI"; font-size: 13px; }
 QLabel { background: transparent; }
 QLabel#heading { font-size: 22px; font-weight: 600; color: #ffffff; }
-QLabel#subtitle, QLabel#hint { color: #a7b3bd; }
+QLabel#hint { color: #a7b3bd; }
 QLabel#status { font-size: 15px; font-weight: 600; color: #e9f2f7; }
 QPushButton, QComboBox, QLineEdit, QDoubleSpinBox, QSpinBox {
     border: 1px solid #50565e; border-radius: 6px; padding: 6px 9px;
@@ -1139,6 +1140,15 @@ def clamp_preview_zoom(scale):
     return max(MIN_PREVIEW_ZOOM, min(MAX_PREVIEW_ZOOM, scale))
 
 
+def preview_zoom_scroll_value(current_scroll, image_origin, image_coordinate, scale, viewport_anchor):
+    """Shift a scrollbar to keep an original image coordinate at the viewport anchor.
+
+    The image origin is measured in viewport coordinates after changing the
+    scale. Qt clamps the requested value to the available scroll range.
+    """
+    return round(current_scroll + image_origin + image_coordinate * scale - viewport_anchor)
+
+
 def preview_selection_bounds(first, last, width, height):
     """Convert a nonempty drag in image coordinates to a clipped, half-open pixel box."""
     ax, ay = first; bx, by = last
@@ -1333,25 +1343,62 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.zoom_area.horizontalScrollBar().setValue(0)
             self.zoom_area.verticalScrollBar().setValue(0)
 
-        def set_zoom(self, scale):
+        def viewport_center(self):
+            viewport = self.zoom_area.viewport()
+            return C.QPointF(viewport.width() / 2, viewport.height() / 2)
+
+        def viewport_image_point(self, anchor):
+            """Map a viewport position to original, unscaled image coordinates."""
+            origin = C.QPointF(self.mapTo(self.zoom_area.viewport(), C.QPoint(0, 0)))
+            return self.point(anchor - origin)
+
+        def set_zoom(self, scale, *, anchor=None):
+            """Zoom around the viewport center, or a supplied cursor position."""
             if self.image is None or self.zoom_area is None: return
-            self.zoom_scale=clamp_preview_zoom(scale)
-            self.setMinimumSize(max(100,math.ceil(self.image.width()*self.zoom_scale)+16),
-                                max(100,math.ceil(self.image.height()*self.zoom_scale)+16))
+            center = anchor is None
+            if center:
+                anchor = self.viewport_center()
+            image_x, image_y = self.viewport_image_point(anchor)
+            self.zoom_scale = clamp_preview_zoom(scale)
+            self.setMinimumSize(max(100, math.ceil(self.image.width() * self.zoom_scale) + 16),
+                                max(100, math.ceil(self.image.height() * self.zoom_scale) + 16))
+            # Update the scroll ranges and canvas geometry synchronously, including
+            # when zooming out, before calculating the new scrollbar positions.
+            # Do not pump the entire GUI event queue during a wheel event.
+            # Scrollbar visibility is updated by queued calls in QScrollArea.
+            # Flush only those calls on this scroll area (not unrelated events).
+            # A second pass covers one scrollbar making the other necessary.
+            for _ in range(2):
+                C.QCoreApplication.sendEvent(self.zoom_area, C.QEvent(C.QEvent.Type.LayoutRequest))
+                C.QCoreApplication.sendPostedEvents(self.zoom_area, C.QEvent.Type.MetaCall)
+            if center:
+                anchor = self.viewport_center()
+            target, _ = self.image_geometry()
+            origin = C.QPointF(self.mapTo(self.zoom_area.viewport(), C.QPoint(0, 0)))
+            horizontal = self.zoom_area.horizontalScrollBar()
+            vertical = self.zoom_area.verticalScrollBar()
+            horizontal.setValue(preview_zoom_scroll_value(horizontal.value(), origin.x() + target.x(),
+                                                          image_x, self.zoom_scale, anchor.x()))
+            vertical.setValue(preview_zoom_scroll_value(vertical.value(), origin.y() + target.y(),
+                                                        image_y, self.zoom_scale, anchor.y()))
             if self.zoom_label is not None: self.zoom_label.setText(f'{self.zoom_scale*100:.0f}%')
             self.update()
 
-        def zoom(self, steps):
+        def zoom(self, steps, *, anchor=None):
             if self.image is None or self.zoom_area is None: return
-            self.set_zoom((self.zoom_scale if self.zoom_scale is not None else 1.0)
-                          + steps*PREVIEW_ZOOM_STEP)
+            scale = clamp_preview_zoom((self.zoom_scale if self.zoom_scale is not None else 1.0)
+                                       + steps * PREVIEW_ZOOM_STEP)
+            if scale != self.zoom_scale:
+                self.set_zoom(scale, anchor=anchor)
 
         def wheelEvent(self,event):
             if self.zoom_area is not None and event.angleDelta().y():
                 self.wheel_remainder += event.angleDelta().y()
                 steps=math.trunc(self.wheel_remainder/120)
                 self.wheel_remainder -= steps*120
-                if steps: self.zoom(steps)
+                if steps:
+                    origin = C.QPointF(self.mapTo(self.zoom_area.viewport(), C.QPoint(0, 0)))
+                    self.zoom(steps, anchor=origin + event.position())
                 event.accept()
             else: super().wheelEvent(event)
 
@@ -1464,8 +1511,6 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.matches=[]; self.events=queue.Queue(); self.running=False; self.capture_pending=False
             layout=W.QVBoxLayout(self)
             layout.setContentsMargins(14,12,14,12); layout.setSpacing(9)
-            heading=W.QLabel('Telegram Desktop File Downloader'); heading.setObjectName('heading'); layout.addWidget(heading)
-            subtitle=W.QLabel('Visual download automation · Select controls from one or more captures'); subtitle.setObjectName('subtitle'); layout.addWidget(subtitle)
             self.splitter=GripSplitter(C.Qt.Orientation.Horizontal)
             self.splitter.setChildrenCollapsible(False)
             self.splitter.setHandleWidth(14)
@@ -1485,7 +1530,19 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 group=W.QGroupBox(title); inner=W.QVBoxLayout(group)
                 inner.setSpacing(8); panel.addWidget(group); return inner
             setup=section('1. Download destination')
-            setup.addWidget(W.QLabel('Save files to (Telegram download folder)'))
+            destination_row = W.QHBoxLayout(); setup.addLayout(destination_row)
+            destination_label = W.QLabel('Save files to (Telegram download folder)')
+            destination_label.setWordWrap(True)
+            destination_row.addWidget(destination_label, 1)
+            # A compact project link in an existing row, without a separate About panel.
+            link_color = '#70baff' if USE_DARK_THEME else '#005ea8'
+            self.github_link = W.QLabel(f'<a href="{PROJECT_URL}" style="color: {link_color};">GitHub</a>')
+            self.github_link.setTextFormat(C.Qt.TextFormat.RichText)
+            self.github_link.setTextInteractionFlags(C.Qt.TextInteractionFlag.LinksAccessibleByMouse |
+                                                     C.Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+            self.github_link.setOpenExternalLinks(True)
+            self.github_link.setToolTip(f'Open the project repository in your browser: {PROJECT_URL}')
+            destination_row.addWidget(self.github_link)
             row=W.QHBoxLayout(); setup.addLayout(row)
             self.path=W.QLineEdit(str(default_directory)); row.addWidget(self.path,1)
             self.browse_btn=self.button(row,'Browse…',self.browse)
@@ -1766,7 +1823,9 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             """Keep the old region and patterns until the dialog is accepted."""
             dialog=W.QDialog(self); dialog.setWindowTitle('Select chat area' if mode=='region' else 'Add download button' if replace is None else 'Replace download button')
             dialog.setWindowFlag(C.Qt.WindowType.WindowMaximizeButtonHint,True)
-            dialog.setSizeGripEnabled(True)
+            # The floating resize grip overlaps the rightmost confirmation button.
+            # Keep normal window-border resizing and the maximize button instead.
+            dialog.setSizeGripEnabled(False)
             dialog.resize(820,740)
             layout=W.QVBoxLayout(dialog)
             title=W.QLabel('Select the chat area' if mode=='region' else 'Select one download button'); title.setObjectName('heading'); layout.addWidget(title)
@@ -1775,12 +1834,24 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             view=Preview()
             view.selection_color='#27ef77'
             zoom_row=W.QHBoxLayout(); layout.addLayout(zoom_row)
-            self.button(zoom_row,'−  Zoom out',lambda: view.zoom(-1))
-            self.button(zoom_row,'+  Zoom in',lambda: view.zoom(1))
-            self.button(zoom_row,'Fit to window',view.fit_image)
-            self.button(zoom_row,'Reset to 100%',lambda: view.set_zoom(1.0))
-            zoom_text=W.QLabel('100%'); zoom_row.addWidget(zoom_text); zoom_row.addStretch()
-            zoom_help=W.QLabel('Mouse wheel: zoom in 50 percentage-point steps (50–800%). Right-click and drag: pan. Left-click and drag: select.'); zoom_help.setWordWrap(True); layout.addWidget(zoom_help)
+            self.button(zoom_row, 'Fit to window', view.fit_image)
+            zoom_row.addWidget(W.QLabel('Zoom:'))
+            zoom_out = self.button(zoom_row, '−', lambda: view.zoom(-1))
+            zoom_out.setToolTip('Zoom out by 50 percentage points')
+            zoom_out.setAccessibleName('Zoom out')
+            zoom_out.setFixedWidth(max(34, zoom_out.fontMetrics().horizontalAdvance('−') + 22))
+            zoom_text = W.QLabel('100%')
+            zoom_text.setAlignment(C.Qt.AlignmentFlag.AlignCenter)
+            zoom_text.setMinimumWidth(zoom_text.fontMetrics().horizontalAdvance('800%') + 8)
+            zoom_row.addWidget(zoom_text)
+            zoom_in = self.button(zoom_row, '+', lambda: view.zoom(1))
+            zoom_in.setToolTip('Zoom in by 50 percentage points')
+            zoom_in.setAccessibleName('Zoom in')
+            zoom_in.setFixedWidth(max(34, zoom_in.fontMetrics().horizontalAdvance('+') + 22))
+            reset_zoom = self.button(zoom_row, 'Reset zoom', lambda: view.set_zoom(1.0))
+            reset_zoom.setToolTip('Reset zoom to 100%')
+            zoom_row.addStretch()
+            zoom_help=W.QLabel('Mouse wheel: zoom around the cursor (50–800%, 50 percentage-point steps). Right-click and drag: pan. Left-click and drag: select.'); zoom_help.setWordWrap(True); layout.addWidget(zoom_help)
             image_scroll=W.QScrollArea(); image_scroll.setWidgetResizable(True); image_scroll.setWidget(view)
             view.zoom_area=image_scroll; view.zoom_label=zoom_text
             layout.addWidget(image_scroll,1)
@@ -2052,6 +2123,10 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
         if (window.controls_scroll.sizePolicy().horizontalStretch() != 0 or
                 window.canvas.sizePolicy().horizontalStretch() != 1):
             raise RuntimeError('Main window splitter stretch policy smoke test failed.')
+        if any(label.objectName() in ('heading', 'subtitle') for label in window.findChildren(W.QLabel)):
+            raise RuntimeError('Redundant main window header was retained.')
+        if (PROJECT_URL not in window.github_link.text() or not window.github_link.openExternalLinks()):
+            raise RuntimeError('Project repository link smoke test failed.')
         memory = {'startup': windows_memory_sample()}
         native_startup = windows_loaded_modules()
         if 'numpy' in sys.modules or 'cv2' in sys.modules:
@@ -2111,9 +2186,40 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             try:
                 views = modal.findChildren(Preview)
                 if views:
-                    views[0].set_zoom(MAX_PREVIEW_ZOOM)
+                    view = views[0]
+                    if modal.isSizeGripEnabled():
+                        raise RuntimeError('Selection dialog still has an overlapping size grip.')
+                    view.set_zoom(2.0)
                     app.processEvents()
-                    if views[0].zoom_scale != MAX_PREVIEW_ZOOM:
+                    horizontal = view.zoom_area.horizontalScrollBar()
+                    vertical = view.zoom_area.verticalScrollBar()
+                    horizontal.setValue(horizontal.maximum() // 2)
+                    vertical.setValue(vertical.maximum() // 2)
+                    # At these scales the synthetic image is larger than the viewport;
+                    # both anchor points are well inside the available scroll ranges.
+                    before = view.viewport_image_point(view.viewport_center())
+                    view.zoom(1)
+                    app.processEvents()
+                    after = view.viewport_image_point(view.viewport_center())
+                    if any(abs(a - b) > 1 for a, b in zip(before, after)):
+                        raise RuntimeError('Button zoom did not preserve the viewport center.')
+                    cursor = C.QPointF(view.zoom_area.viewport().width() * 0.3,
+                                       view.zoom_area.viewport().height() * 0.65)
+                    before = view.viewport_image_point(cursor)
+                    origin = C.QPointF(view.mapTo(view.zoom_area.viewport(), C.QPoint(0, 0)))
+                    local = cursor - origin
+                    global_pos = C.QPointF(view.mapToGlobal(local.toPoint()))
+                    event = G.QWheelEvent(local, global_pos, C.QPoint(), C.QPoint(0, 120),
+                                          C.Qt.MouseButton.NoButton, C.Qt.KeyboardModifier.NoModifier,
+                                          C.Qt.ScrollPhase.NoScrollPhase, False)
+                    C.QCoreApplication.sendEvent(view, event)
+                    app.processEvents()
+                    after = view.viewport_image_point(cursor)
+                    if view.zoom_scale != 3.0 or any(abs(a - b) > 1 for a, b in zip(before, after)):
+                        raise RuntimeError('Mouse wheel zoom did not preserve the cursor anchor.')
+                    view.set_zoom(MAX_PREVIEW_ZOOM)
+                    app.processEvents()
+                    if view.zoom_scale != MAX_PREVIEW_ZOOM:
                         raise RuntimeError('Maximum zoom was not applied.')
                     zoom_samples.append(windows_memory_sample())
             except Exception as exc:
@@ -2121,9 +2227,9 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             finally:
                 modal.reject()
 
-        for _ in range(5):
+        for index in range(5):
             C.QTimer.singleShot(50, close_modal)
-            window.selection_dialog('pattern')
+            window.selection_dialog('region' if index == 0 else 'pattern')
             C.QTimer.singleShot(50, close_modal)
             window.settings_dialog()
             C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
@@ -2142,7 +2248,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                   'native_modules_after_workload': windows_loaded_modules(),
                   'checks': ['metadata', 'icon', 'splitter layout', 'lazy backend', 'capture without patterns', 'saved pattern preview',
                              'thread limits', 'template matching', 'PNG round trip',
-                             'preview', '800% zoom', 'repeated dialog disposal']}
+                             'preview', 'centered button zoom', 'cursor-anchored wheel zoom',
+                             'selection dialog grip', 'project link', '800% zoom', 'repeated dialog disposal']}
         window.close()
         return result
     if USE_DARK_THEME:

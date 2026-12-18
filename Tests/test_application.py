@@ -554,6 +554,21 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(app.preview_selection_bounds((0, 0), (100, 80), 100, 80), (0, 0, 100, 80))
         self.assertEqual(app.preview_selection_bounds((101, 81), (98.2, 78.4), 100, 80), (98, 78, 100, 80))
 
+    def test_zoom_scroll_preserves_original_image_coordinate(self):
+        # The old image point was x=240. At 2x it lies at 480+8 within
+        # the canvas. With a scroll offset of 100, its viewport x is 388.
+        self.assertEqual(app.preview_zoom_scroll_value(100, 8 - 100, 240, 2, 388), 100)
+        # Zooming to 3x must scroll an extra 240 pixels to keep it fixed.
+        self.assertEqual(app.preview_zoom_scroll_value(100, 8 - 100, 240, 3, 388), 340)
+        # Zooming back out returns to the previous scroll position.
+        self.assertEqual(app.preview_zoom_scroll_value(340, 8 - 340, 240, 2, 388), 100)
+
+    def test_zoom_scroll_accounts_for_centered_image_and_changed_viewport(self):
+        self.assertEqual(app.preview_zoom_scroll_value(0, 50, 100, 3, 300), 50)
+        self.assertEqual(app.preview_zoom_scroll_value(100, -92, 100, 3, 292), 16)
+        # A negative result is intentional: the scrollbar clamps it to zero.
+        self.assertEqual(app.preview_zoom_scroll_value(0, 20, 10, 1, 100), -70)
+
     def test_zoom_limits(self):
         self.assertEqual(app.clamp_preview_zoom(0), 0.5)
         self.assertEqual(app.clamp_preview_zoom(9), 8.0)
