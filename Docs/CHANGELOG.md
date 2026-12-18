@@ -19,5 +19,6 @@
 - Report actual distribution size, loaded native modules and process memory; guard against unexpected deployment or memory growth during builds.
 - Release closed selection/settings dialogs and avoid redundant RGB array copies.
 - Restrict executable smoke-test reports to a fixed filename and prevent overwriting existing files.
+- Use uv for isolated, cache-backed builds and keep temporary PyInstaller files outside the repository. Retain only the release ZIP and build diagnostics in `dist/`.
 
 This entry describes the initial version being prepared. It is not a record of a published release.

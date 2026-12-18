@@ -1,6 +1,6 @@
 """Build a portable, windowed Windows x64 distribution with PyInstaller.
 
-Run: py build.py (Python 3.11 or later, Windows x64)
+Run: py build.py (uv and Python 3.11 or later, Windows x64)
 Only the build process installs dependencies; the application never does.
 """
 from __future__ import annotations
@@ -15,17 +15,18 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-import venv
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "Source"
+# Avoid generating bytecode caches in the source checkout.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 sys.path.insert(0, str(SOURCE))
 from app_info import APP_NAME, APP_VERSION, COMPANY_NAME, EXECUTABLE_NAME, SMOKE_REPORT_FILENAME, version_text
 
-VENV = ROOT / ".venv-build"
 DIST = ROOT / "dist"
-BUILD = ROOT / "build"
+REPORTS = DIST / "reports"
 EXE_STEM = Path(EXECUTABLE_NAME).stem
 
 # Explicitly exclude optional frameworks and Qt bindings not used by this
@@ -196,7 +197,7 @@ def collect_notices(destination: Path) -> None:
 def run_frozen_smoke_test(executable: Path) -> dict:
     """Collect the fixed-name report from the fresh bundle before packaging."""
     source_report = executable.parent / SMOKE_REPORT_FILENAME
-    smoke_report = BUILD / SMOKE_REPORT_FILENAME
+    smoke_report = REPORTS / SMOKE_REPORT_FILENAME
     smoke_report.unlink(missing_ok=True)
     if source_report.exists() or source_report.is_symlink():
         raise FileExistsError(source_report)
@@ -207,7 +208,7 @@ def run_frozen_smoke_test(executable: Path) -> dict:
             # Keep diagnostics on failure as well. Move the report outside the
             # bundle so the distribution never contains build diagnostics.
             if source_report.is_file():
-                os.replace(source_report, smoke_report)
+                shutil.move(str(source_report), str(smoke_report))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         if smoke_report.is_file():
             print(smoke_report.read_text(encoding="utf-8"), flush=True)
@@ -215,21 +216,45 @@ def run_frozen_smoke_test(executable: Path) -> dict:
     return json.loads(smoke_report.read_text(encoding="utf-8"))
 
 
+def publish_archive(bundle: Path, archive: Path) -> None:
+    """Validate the ZIP before atomically replacing the previous release archive.
+
+    The temporary ZIP is on the destination volume, so publishing works even
+    when Windows TEMP and the checkout are on different drives.
+    """
+    fd, filename = tempfile.mkstemp(prefix=".tdfd-", suffix=".tmp", dir=archive.parent)
+    os.close(fd)
+    candidate = Path(filename)
+    try:
+        with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+            for path in sorted(bundle.rglob("*")):
+                if path.is_file():
+                    output.write(path, path.relative_to(bundle))
+        with zipfile.ZipFile(candidate) as output:
+            if output.testzip() is not None or EXECUTABLE_NAME not in output.namelist():
+                raise RuntimeError("The generated archive failed validation.")
+        os.replace(candidate, archive)
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
 def build() -> Path:
     """Run tests, freeze, validate startup and package only distributable files."""
-    BUILD.mkdir(exist_ok=True)
-    DIST.mkdir(exist_ok=True)
-    resource = BUILD / "version-resource.txt"
-    resource.write_text(version_resource(), encoding="utf-8")
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    for name in (SMOKE_REPORT_FILENAME, "distribution-report.json"):
+        (REPORTS / name).unlink(missing_ok=True)
     run(sys.executable, "-m", "unittest", "discover", "-s", "Tests", "-v")
     icon = SOURCE / "Assets" / "App.ico"
     archive = DIST / f"Telegram-Desktop-File-Downloader-{version_text(APP_VERSION, short=True)}-win-x64.zip"
     # Freeze in a fresh staging directory. Never let PyInstaller replace a
     # previously extracted portable application or any settings/downloads in it.
-    with tempfile.TemporaryDirectory(prefix="freeze-", dir=BUILD) as temporary:
-        staging = Path(temporary)
-        run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--noupx",
-            "--name", EXE_STEM, "--distpath", staging, "--workpath", BUILD / "pyinstaller", "--specpath", BUILD,
+    with tempfile.TemporaryDirectory(prefix="tdfd-build-") as temporary:
+        work = Path(temporary)
+        staging = work / "bundle"
+        resource = work / "version-resource.txt"
+        resource.write_text(version_resource(), encoding="utf-8")
+        run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed", "--noupx",
+            "--name", EXE_STEM, "--distpath", staging, "--workpath", work / "pyinstaller", "--specpath", work,
             "--icon", icon, "--add-data", f"{icon}:Assets", "--version-file", resource,
             *(arg for module in EXCLUDED_MODULES for arg in ("--exclude-module", module)),
             SOURCE / "telegram_desktop_file_downloader.py")
@@ -248,7 +273,7 @@ def build() -> Path:
         collect_notices(bundle)
         inventory = bundle_inventory(bundle)
         report = {"inventory": inventory, "pruning": pruning, "runtime": runtime}
-        report_path = BUILD / "distribution-report.json"
+        report_path = REPORTS / "distribution-report.json"
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"Distribution: {inventory['bytes'] / 1024**2:.2f} MiB ({inventory['file_count']:,} files).")
         for sample, metrics in runtime["memory"].items():
@@ -259,15 +284,7 @@ def build() -> Path:
             raise RuntimeError("Distribution exceeds the configured size ceiling; inspect the inventory before publishing.")
         if MAX_SMOKE_PRIVATE_BYTES and max(sample["private_bytes"] for sample in runtime["memory"].values()) > MAX_SMOKE_PRIVATE_BYTES:
             raise RuntimeError("Smoke-test private memory exceeds the configured ceiling; inspect the memory report.")
-        candidate = staging / archive.name
-        with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
-            for path in sorted(bundle.rglob("*")):
-                if path.is_file():
-                    output.write(path, path.relative_to(bundle))
-        with zipfile.ZipFile(candidate) as output:
-            if output.testzip() is not None or EXECUTABLE_NAME not in output.namelist():
-                raise RuntimeError("The generated archive failed validation.")
-        os.replace(candidate, archive)
+        publish_archive(bundle, archive)
     print(f"\nBuild completed: {archive}", flush=True)
     return archive
 
@@ -284,37 +301,17 @@ def build_target_error(os_name: str, platform: str, implementation: str,
     return None
 
 
-def ensure_build_environment() -> Path:
-    """Reuse a compatible environment; recreate only a recognized stale build venv."""
-    python = VENV / "Scripts" / "python.exe"
-    config = VENV / "pyvenv.cfg"
-    expected = [sys.implementation.name, sysconfig.get_platform(), list(sys.version_info[:2])]
-    if python.is_file():
-        if not config.is_file():
-            raise RuntimeError(f"Not a recognized Python virtual environment: {VENV}")
-        try:
-            actual = json.loads(subprocess.check_output(
-                [str(python), "-c", "import json, sys, sysconfig; print(json.dumps("
-                 "[sys.implementation.name, sysconfig.get_platform(), list(sys.version_info[:2])]))"],
-                text=True, timeout=30))
-        except (OSError, subprocess.SubprocessError, ValueError) as error:
-            print(f"Existing build environment is unusable: {error}", flush=True)
-        else:
-            if actual == expected:
-                return python
-    if config.is_file():
-        print("Recreating the incompatible or incomplete build environment.", flush=True)
-        venv.EnvBuilder(with_pip=True, clear=True).create(VENV)
-    else:
-        if VENV.exists() and any(VENV.iterdir()):
-            raise RuntimeError(f"Refusing to replace an unrecognized build directory: {VENV}")
-        venv.EnvBuilder(with_pip=True).create(VENV)
-    return python
+def uv_build_command(uv: str, interpreter: str) -> tuple[str | Path, ...]:
+    """Use uv's cache-backed isolated environment, without creating a project venv."""
+    return (uv, "run", "--no-project", "--isolated", "--no-python-downloads",
+            "--no-build", "--python", interpreter, "--with-requirements",
+            ROOT / "requirements-build.txt", "--", "python", "-B",
+            Path(__file__).resolve(), "--_build-in-uv")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--_build-in-venv", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--_build-in-uv", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     error = build_target_error(os.name, sysconfig.get_platform(),
@@ -322,23 +319,23 @@ def main() -> int:
     if error is not None:
         parser.error(error)
 
-    if args._build_in_venv:
-        if Path(sys.prefix).resolve() != VENV.resolve():
-            parser.error("Internal build stage must run inside .venv-build.")
+    # Inherited by tests and packaging subprocesses; do not generate .pyc files
+    # in the checkout (PyInstaller still generates its own build artifacts).
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    if args._build_in_uv:
+        if sys.prefix == sys.base_prefix:
+            parser.error("The internal build stage requires an isolated Python environment.")
         build()
     else:
-        python = ensure_build_environment()
-        # The pinned dependencies and binary-wheel availability determine whether
-        # a newer Python release can actually build the application.
+        uv = shutil.which("uv")
+        if uv is None:
+            parser.error("uv is required. Install it with: winget install --id astral-sh.uv -e")
         try:
-            run(python, "-m", "pip", "install", "--only-binary=:all:", "-r", ROOT / "requirements-build.txt")
+            run(*uv_build_command(uv, sys.executable))
         except subprocess.CalledProcessError:
-            print("Dependency installation failed. Check the pip output above. "
-                  "If a binary wheel is unavailable for this Python version, "
-                  "use a compatible 64-bit Python release (3.11 or later).", file=sys.stderr)
+            print("Build failed. See the uv or build output above. "
+                  "All pinned dependencies must have compatible Windows x64 wheels.", file=sys.stderr)
             raise
-        run(python, "-m", "pip", "check")
-        run(python, Path(__file__).resolve(), "--_build-in-venv")
     return 0
 
 

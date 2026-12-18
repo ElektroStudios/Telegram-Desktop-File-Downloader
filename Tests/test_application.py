@@ -135,7 +135,7 @@ class SmokeReportSecurityTests(unittest.TestCase):
                     if fail:
                         raise subprocess.CalledProcessError(1, args)
 
-                with patch.object(build, 'BUILD', root), patch.object(build, 'run', side_effect=simulate):
+                with patch.object(build, 'REPORTS', root), patch.object(build, 'run', side_effect=simulate):
                     if fail:
                         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError):
                             build.run_frozen_smoke_test(executable)
@@ -160,43 +160,85 @@ class BuildCompatibilityTests(unittest.TestCase):
             with self.subTest(target=target):
                 self.assertIsNotNone(build.build_target_error(*target))
 
-    def test_reuses_compatible_build_environment(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            python = root / "Scripts" / "python.exe"
-            python.parent.mkdir()
-            python.touch()
-            (root / "pyvenv.cfg").touch()
-            signature = [sys.implementation.name, build.sysconfig.get_platform(), list(sys.version_info[:2])]
-            with patch.object(build, "VENV", root), \
-                    patch.object(build.subprocess, "check_output", return_value=json.dumps(signature)), \
-                    patch.object(build.venv, "EnvBuilder") as builder:
-                self.assertEqual(build.ensure_build_environment(), python)
-                builder.assert_not_called()
+    def test_uv_uses_isolated_environment_and_selected_python(self):
+        command = build.uv_build_command("uv.exe", "C:/Python311/python.exe")
+        self.assertEqual(command[:2], ("uv.exe", "run"))
+        for flag in ("--no-project", "--isolated", "--no-python-downloads", "--no-build"):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--python") + 1], "C:/Python311/python.exe")
+        self.assertEqual(command[command.index("--with-requirements") + 1], ROOT / "requirements-build.txt")
+        self.assertEqual(command[-3:], ("-B", ROOT / "build.py", "--_build-in-uv"))
 
-    def test_recreates_incompatible_build_environment(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            python = root / "Scripts" / "python.exe"
-            python.parent.mkdir()
-            python.touch()
-            (root / "pyvenv.cfg").touch()
-            with patch.object(build, "VENV", root), \
-                    patch.object(build.subprocess, "check_output", return_value='["cpython", "win32", [3, 10]]'), \
-                    patch.object(build.venv, "EnvBuilder") as builder:
-                self.assertEqual(build.ensure_build_environment(), python)
-                builder.assert_called_once_with(with_pip=True, clear=True)
-                builder.return_value.create.assert_called_once_with(root)
+    def test_missing_uv_reports_installation_command(self):
+        with patch.object(build, "build_target_error", return_value=None), \
+                patch.object(build.shutil, "which", return_value=None), \
+                patch.object(sys, "argv", ["build.py"]), patch.dict(os.environ), \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as error:
+                build.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("winget install --id astral-sh.uv -e", stderr.getvalue())
 
-    def test_preserves_unrecognized_build_directory(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / "unrelated.txt").write_text("preserve", encoding="utf-8")
-            with patch.object(build, "VENV", root), patch.object(build.venv, "EnvBuilder") as builder:
-                with self.assertRaises(RuntimeError):
-                    build.ensure_build_environment()
-                builder.assert_not_called()
-            self.assertEqual((root / "unrelated.txt").read_text(encoding="utf-8"), "preserve")
+    def test_publish_archive_keeps_only_final_file(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as output:
+            bundle, destination = Path(work), Path(output) / "release.zip"
+            (bundle / app_info.EXECUTABLE_NAME).write_bytes(b"executable")
+            build.publish_archive(bundle, destination)
+            self.assertEqual(list(Path(output).iterdir()), [destination])
+            with zipfile.ZipFile(destination) as archive:
+                self.assertEqual(archive.read(app_info.EXECUTABLE_NAME), b"executable")
+
+    def test_failed_archive_preserves_existing_release_and_cleans_temporary_file(self):
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as output:
+            destination = Path(output) / "release.zip"
+            destination.write_bytes(b"previous release")
+            with self.assertRaises(RuntimeError):
+                build.publish_archive(Path(work), destination)
+            self.assertEqual(destination.read_bytes(), b"previous release")
+            self.assertEqual(list(Path(output).iterdir()), [destination])
+
+    def test_build_keeps_work_files_outside_checkout_and_cleans_on_failure(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                dist = root / "dist"
+                work_paths = []
+
+                def simulate(*args, **kwargs):
+                    if "PyInstaller" not in args:
+                        return
+                    staging = args[args.index("--distpath") + 1]
+                    work = args[args.index("--specpath") + 1]
+                    self.assertFalse(work.is_relative_to(root))
+                    self.assertEqual(staging.parent, work)
+                    self.assertEqual(args[args.index("--workpath") + 1].parent, work)
+                    self.assertTrue(args[args.index("--version-file") + 1].is_file())
+                    work_paths.append(work)
+                    if fail:
+                        raise subprocess.CalledProcessError(1, args)
+                    bundle = staging / build.EXE_STEM
+                    bundle.mkdir(parents=True)
+                    (bundle / app_info.EXECUTABLE_NAME).write_bytes(b"executable")
+
+                runtime = {"memory": {"startup": {"working_set_bytes": 1, "private_bytes": 1}}}
+                with patch.object(build, "ROOT", root), patch.object(build, "DIST", dist), \
+                        patch.object(build, "REPORTS", dist / "reports"), \
+                        patch.object(build, "run", side_effect=simulate), \
+                        patch.object(app_info, "read_windows_file_version", return_value=app_info.APP_VERSION), \
+                        patch.object(build, "prune_optional_native_files", return_value={}), \
+                        patch.object(build, "run_frozen_smoke_test", return_value=runtime), \
+                        patch.object(build, "collect_notices"), contextlib.redirect_stdout(io.StringIO()):
+                    if fail:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            build.build()
+                    else:
+                        self.assertTrue(build.build().is_file())
+                self.assertEqual(len(work_paths), 1)
+                self.assertFalse(work_paths[0].exists())
+                self.assertEqual(list(root.iterdir()), [dist])
+                self.assertEqual(len(list(dist.glob("*.zip"))), 0 if fail else 1)
 
 
 class PackagingTests(unittest.TestCase):

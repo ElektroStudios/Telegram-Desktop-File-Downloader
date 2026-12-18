@@ -1,15 +1,36 @@
 ﻿version: CI Build {build}
 image: Visual Studio 2022
 
+install:
+  - ps: |
+      $ErrorActionPreference = "Stop"
+      $uvDir = Join-Path $env:TEMP "tdfd-uv"
+      $zip = Join-Path $env:TEMP "tdfd-uv-0.10.0.zip"
+      try {
+        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/astral-sh/uv/releases/download/0.10.0/uv-x86_64-pc-windows-msvc.zip" -OutFile $zip
+        $expected = "4037b444541f695cd2eb93188a9346de3e334af562381411deade0a31c7bf898"
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw "uv SHA-256 verification failed." }
+        Expand-Archive -LiteralPath $zip -DestinationPath $uvDir -Force
+      } finally {
+        Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue
+      }
+      $env:PATH = "$uvDir;$env:PATH"
+      & (Join-Path $uvDir "uv.exe") --version
+      if ($LASTEXITCODE -ne 0) { throw "uv installation failed." }
+
 build_script:
-  - cmd: C:\Python312-x64\python.exe build.py
+  - ps: |
+      $uvDir = Join-Path $env:TEMP "tdfd-uv"
+      $env:PATH = "$uvDir;$env:PATH"
+      & C:\Python312-x64\python.exe build.py
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 test: off # build.py already runs the test suite and bundled GUI smoke test.
 
 artifacts:
   - path: 'dist\Telegram-Desktop-File-Downloader-*-win-x64.zip'
     name: Telegram-Desktop-File-Downloader-win-x64
-  - path: 'build\distribution-report.json'
+  - path: 'dist\reports\distribution-report.json'
     name: distribution-report
-  - path: 'build\smoke-report.json'
+  - path: 'dist\reports\smoke-report.json'
     name: smoke-report
