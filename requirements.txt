@@ -1,0 +1,7 @@
+# Runtime dependencies (Windows x64, CPython 3.12).
+# OpenCV uses Qt/Pillow for display and capture; no HighGUI backend is needed.
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1
+numpy==2.3.5
+opencv-python-headless==4.13.0.92
+Pillow==12.3.0

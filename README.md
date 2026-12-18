@@ -1,58 +1,37 @@
-﻿<!-- Common Project Tags:
-command-line 
-console-applications 
-desktop-app 
-desktop-application 
-dotnet 
-dotnet-core 
-netcore 
-netframework 
-netframework48 
-tool 
-tools 
-vbnet 
-visualstudio 
-windows 
-windows-app 
-windows-application 
-windows-applications 
-windows-forms 
-winforms 
- -->
+﻿<!-- Project tags: python, pyside6, qt, windows, telegram, desktop-application, automation -->
 
 <div align="center">
-  <img src="/Images/App.ico" width="100" alt="Logo">
+  <img src="/Images/App.png" width="100" alt="Logo">
   
-  <h1>PROJECT NAME</h1>
+  <h1>Telegram Desktop File Downloader</h1>
 
-### PROJECT DESCRIPTION
+### Visual, sequential file-download automation for Telegram Desktop on Windows
 
 </div>
 
 ------------------
 
 <p align="center">
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/network/members"><img src="https://img.shields.io/github/forks/ElektroStudios/PROJECT_NAME.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%8D%B4%20Forks" alt="Forks"></a>&nbsp;
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/graphs/contributors"><img src="https://img.shields.io/github/contributors/ElektroStudios/PROJECT_NAME.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%A5%20Contributors" alt="Contributors"></a>&nbsp;
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/network/members"><img src="https://img.shields.io/github/forks/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%8D%B4%20Forks" alt="Forks"></a>&nbsp;
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/graphs/contributors"><img src="https://img.shields.io/github/contributors/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%A5%20Contributors" alt="Contributors"></a>&nbsp;
     <a href="https://github.com/ElektroStudios"><img src="https://img.shields.io/github/followers/ElektroStudios.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%A4%20Followers" alt="Followers"></a>&nbsp;
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/watchers"><img src="https://img.shields.io/github/watchers/ElektroStudios/PROJECT_NAME.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%80%20Watchers" alt="Watchers"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/watchers"><img src="https://img.shields.io/github/watchers/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%91%80%20Watchers" alt="Watchers"></a>
     <a href="https://github.com/sponsors/ElektroStudios"><img src="https://img.shields.io/github/sponsors/ElektroStudios.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%F0%9F%92%96%20Sponsors" alt="Sponsors"></a>&nbsp;
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/stargazers"><img src="https://img.shields.io/github/stars/ElektroStudios/PROJECT_NAME.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%E2%AD%90%20Stars" alt="Stars"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/stargazers"><img src="https://img.shields.io/github/stars/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%E2%AD%90%20Stars" alt="Stars"></a>
   <br>
   <br>
-    <a href="https://ci.appveyor.com/project/ElektroStudios/PROJECT_NAME"><img src="https://ci.appveyor.com/api/projects/status/github/ElektroStudios/PROJECT_NAME?svg=true" alt="AppVeyor CI"></a>
-    <a href="https://sonarcloud.io/summary/new_code?id=ElektroStudios_PROJECT_NAME"><img src="https://sonarcloud.io/api/project_badges/measure?project=ElektroStudios_PROJECT_NAME&metric=alert_status" alt="SonarCloud Quality Gate"></a>
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/releases/latest"><img src="https://img.shields.io/github/v/release/ElektroStudios/PROJECT_NAME" alt="Latest Release"></a>
-    <a href="https://learn.microsoft.com/en-us/dotnet/visual-basic/"><img src="https://img.shields.io/badge/language-VB.NET-purple.svg?logo=visualbasic" alt="Language"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/actions/workflows/build.yml"><img src="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/actions/workflows/build.yml/badge.svg" alt="Windows build"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest"><img src="https://img.shields.io/github/v/release/ElektroStudios/Telegram-Desktop-File-Downloader" alt="Latest Release"></a>
+    <a href="https://www.python.org/"><img src="https://img.shields.io/badge/language-Python-blue.svg?logo=python" alt="Language"></a>
     <a href="https://learn.microsoft.com/en-us/windows/apps/"><img src="https://img.shields.io/badge/platform-Windows-lightgray.svg" alt="Platform"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/ElektroStudios/PROJECT_NAME" alt="License"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/ElektroStudios/Telegram-Desktop-File-Downloader" alt="License"></a>
   <br>
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/archive/HEAD.zip"><img src="https://img.shields.io/github/repo-size/ElektroStudios/PROJECT_NAME" alt="Repo size"></a>
-    <a href="https://somsubhra.github.io/github-release-stats/?username=ElektroStudios&repository=PROJECT_NAME"><img src="https://img.shields.io/github/downloads/ElektroStudios/PROJECT_NAME/total.svg?label=total%20downloads" alt="Total Downloads"></a>
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/commits"><img src="https://img.shields.io/github/last-commit/ElektroStudios/PROJECT_NAME" alt="Last commit"></a>
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/pulls"><img src="https://img.shields.io/github/issues-pr/ElektroStudios/PROJECT_NAME" alt="Pull Requests"></a>
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/issues?q=is%3Aissue+is%3Aopen"><img src="https://img.shields.io/github/issues/ElektroStudios/PROJECT_NAME?color=blue" alt="Open Issues"></a><a href="https://github.com/ElektroStudios/PROJECT_NAME/issues?q=is%3Aissue+is%3Aclosed"><img src="https://img.shields.io/github/issues-closed/ElektroStudios/PROJECT_NAME?label=&color=28a745" alt="Closed Issues"></a>
-    <a href="https://github.com/ElektroStudios/PROJECT_NAME/pulse"><img src="https://img.shields.io/badge/maintained-yes-green.svg" alt="Maintenance"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/archive/HEAD.zip"><img src="https://img.shields.io/github/repo-size/ElektroStudios/Telegram-Desktop-File-Downloader" alt="Repo size"></a>
+    <a href="https://somsubhra.github.io/github-release-stats/?username=ElektroStudios&repository=Telegram-Desktop-File-Downloader"><img src="https://img.shields.io/github/downloads/ElektroStudios/Telegram-Desktop-File-Downloader/total.svg?label=total%20downloads" alt="Total Downloads"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/commits"><img src="https://img.shields.io/github/last-commit/ElektroStudios/Telegram-Desktop-File-Downloader" alt="Last commit"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/pulls"><img src="https://img.shields.io/github/issues-pr/ElektroStudios/Telegram-Desktop-File-Downloader" alt="Pull Requests"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/issues?q=is%3Aissue+is%3Aopen"><img src="https://img.shields.io/github/issues/ElektroStudios/Telegram-Desktop-File-Downloader?color=blue" alt="Open Issues"></a><a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/issues?q=is%3Aissue+is%3Aclosed"><img src="https://img.shields.io/github/issues-closed/ElektroStudios/Telegram-Desktop-File-Downloader?label=&color=28a745" alt="Closed Issues"></a>
+    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/pulse"><img src="https://img.shields.io/badge/maintained-yes-green.svg" alt="Maintenance"></a>
   <br>
   <br>
     <a href="https://en.wikipedia.org/wiki/Spanish_Empire"><img src="https://img.shields.io/badge/Made_in-Spain_%F0%9F%87%AA%F0%9F%87%B8-AA151B?style=flat" alt="Made in Spain"></a>
@@ -62,46 +41,85 @@ winforms
 
 ## 👋 Introduction
 
-INTRODUCTION TEXT
+**Telegram Desktop File Downloader (TDFD)** automates repetitive file downloads from the visible interface of the official Telegram Desktop client. It recognizes download controls from screenshots, clicks them and scrolls through chat history in the selected direction. It monitors the normal download folder and waits for each transfer to complete before proceeding.
 
-## 💡 Motivation
-
-MOTIVATION TEXT
-
-##### ⚡ The Real Question
-###### REAL QUESTION TEXT
-
-## 🖼️ Screenshots
-
-![screenshot](/Images/screenshot.png)
-
-## 🎦 Videos
-
-<!-- Download a recorded video by clicking [here](/Video/video.mp4) -->
-
-<!-- See a recorded video by clicking on the following button:
-[![PROJECT_NAME DEMO VIDEO](Images/demo_video.jpg)](https://www.youtube.com/watch?v=XXXXXXXXX)  -->
+The application uses your existing Telegram Desktop session. It does not require Telegram API credentials, read the private Telegram cache, access message contents through MTProto or change a chat's permissions. Use it only to save files you are authorized to download through the official client.
 
 ## 🤖 Features
 
-FEATURES TEXT
-
-## ⚠️ Limitations
-
-LIMITATIONS TEXT
+- Visual recognition of text `DOWNLOAD` links, circular download icons and multiple user-defined patterns.
+- Dark Qt interface with a resizable splitter, zoomable selection dialogs and live activity log.
+- Scroll upward toward older messages or downward toward newer messages.
+- Sequential downloads with native Windows directory notifications and exclusive file-handle checks; no repeated full-directory scans.
+- Configurable matching thresholds, delays, timeouts and scrolling behavior.
+- Global emergency stop (`Ctrl+Alt+F10`), GUI stop button and pause/resume on loss/regain of focus.
+- Persistent download folder, visual patterns, chat region, settings and interface geometry.
+- Portable Windows executable with bundled dependencies and no console window.
 
 ## 📝 Requirements
 
-- Microsoft Windows OS.
+- Windows 10 (1809 or later) or Windows 11, x64. Windows 10 compatibility is the intended target; verify the packaged executable on the actual OS before release.
+- Telegram Desktop installed and signed in, with files that can be saved to a regular local directory.
+- Enough free disk space for the downloaded files.
+- Python is **not required** for the portable executable. Building from source requires 64-bit CPython 3.12.
 
 ## 🚀 Getting Started
 
-1. Navigate to the **[Releases page](https://github.com/ElektroStudios/PROJECT_NAME/releases/latest)**.
-2. Download the latest `.zip` archive or the `.exe` setup installer, depending on your preference.
-3. If you downloaded the `.zip` archive, extract its contents to your preferred directory.
-   <br> 
-   If you downloaded the `.exe` file, run it and follow the installation wizard.
-4. Run the executable file to launch the application.
+1. Once a binary release is available, download the Windows x64 ZIP from the [Releases page](https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest). Extract **all** its contents into a writable folder and run `Telegram Desktop File Downloader.exe`. Keep the `_internal` folder beside it.
+2. Open the desired Telegram chat. Set the application's download directory to the same existing folder configured in Telegram Desktop. Do not select its cache. Finish or cancel any existing Telegram transfers first.
+3. Click **Capture Telegram**. Select the complete chat message area when prompted, excluding the header and message composer.
+4. Click **Add download button…**, draw a rectangle around a complete download control, then click **Save selection**. Repeat for additional types of buttons; use **Capture current view** in the dialog if needed. Review the green matches in the preview.
+5. Choose the scroll direction and click **Start downloads**. Keep Telegram and the utility side by side. Do not move or resize Telegram, change chats or start other transfers while automation is running.
+6. Use **Stop automation** or the global hotkey **Ctrl+Alt+F10** to stop. If Telegram loses focus, automation pauses until it returns to the foreground. An already-started Telegram transfer may continue independently.
+
+### Settings and portability
+
+The file `telegram_desktop_file_downloader.settings.json` is created beside the executable (or beside the source entry script when running from source). It contains user settings and small visual templates, not full chat screenshots. Copy your existing JSON file to the executable's folder to retain your saved configuration. Do not publish it with the source or a release archive.
+
+Use **Advanced settings** to customize recognition, transfer checks and scrolling. **Restore factory defaults** resets advanced parameters without deleting patterns. The default destination is the Windows Downloads folder's `Telegram Desktop` subfolder; change it to match the actual Telegram configuration.
+
+## ⚠️ Limitations
+
+- This is visual desktop automation, not a Telegram API client. Changes to Telegram's theme, scaling, chat layout or button appearance may require recapturing patterns.
+- Download completion is inferred from filesystem events, access to the saved file and visual checks. It is not a direct Telegram transfer-status API. A stalled or unconfirmed transfer is not counted as complete merely because its size stopped changing.
+- The initial safety check enumerates existing files once and checks for incompatible open handles; this can take longer in very large directories. Subsequent checks concern only notified paths and active candidates. A lost directory notification stops the run instead of guessing.
+- Telegram's own access restrictions, download limits and naming behavior still apply. The program does not save from the private cache or override restrictions.
+- Files created by other processes in the same folder can make attribution ambiguous. Use a dedicated download folder and avoid concurrent transfers.
+- The application does not maintain a separate history of Telegram message IDs; already downloaded items are skipped when the official client no longer displays a matching download button.
+
+## 🛠️ Build from Source
+
+Install [64-bit CPython 3.12](https://www.python.org/downloads/windows/) on Windows, clone this repository and run the following command from its root:
+
+```powershell
+py -3.12 build.py
+```
+
+The build script creates an isolated `.venv-build`, installs the requirements, executes the regression tests, packages the GUI with PyInstaller, checks the executable's version resource, runs a bundled GUI startup smoke test and produces a portable ZIP in `dist/`.
+
+Expected artifact for the initial version:
+
+```text
+dist/Telegram-Desktop-File-Downloader-1.0.0-win-x64.zip
+```
+
+To run the application directly from source without creating an executable:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe Source\telegram_desktop_file_downloader.py
+```
+
+To run the tests using that environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s Tests -v
+```
+
+`Source/app_info.py` is the authoritative version for builds. `APP_VERSION` contains four components; the title bar displays the first three and derives process bitness at runtime. The frozen application reads the actual Windows executable version resource.
+
+See [third-party notices](Docs/THIRD_PARTY_NOTICES.md) before publishing binary releases. The CI configurations build and upload artifacts but do not publish releases or tags.
 
 ## 🔄 Change Log
 
@@ -113,11 +131,16 @@ Explore the complete list of changes, bug fixes, and improvements across differe
 
 This work relies on the following technologies, libraries or resources: 
 
- - [.NET Framework](https://dotnet.microsoft.com/en-us/download/dotnet-framework)
+ - [Python](https://www.python.org/)
+ - [Qt for Python (PySide6)](https://doc.qt.io/qtforpython-6/)
+ - [OpenCV](https://opencv.org/)
+ - [NumPy](https://numpy.org/)
+ - [Pillow](https://python-pillow.org/)
+ - [PyInstaller](https://pyinstaller.org/)
 
 ## 💪 Contributing
 
-Your contribution is highly appreciated!. If you have any ideas, suggestions, or encounter issues, feel free to open an issue by clicking [here](https://github.com/ElektroStudios/PROJECT_NAME/issues/new/choose). 
+Your contribution is highly appreciated!. If you have any ideas, suggestions, or encounter issues, feel free to open an issue by clicking [here](https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/issues/new/choose). 
 
 Your input helps make this Work better for everyone. Thank you for your support! 🚀
 

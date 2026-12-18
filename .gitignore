@@ -404,3 +404,16 @@ FodyWeavers.xsd
 !/Source/*/Resources/x64/*
 !/Source/*/Resources/x86/
 !/Source/*/Resources/x86/*
+
+# Python development, generated Windows bundles and portable user settings
+__pycache__/
+*.py[cod]
+.venv/
+.venv-build/
+.pytest_cache/
+.coverage
+htmlcov/
+/build/
+/dist/
+/Source/telegram_desktop_file_downloader.settings.json*
+telegram_desktop_file_downloader.settings.json*

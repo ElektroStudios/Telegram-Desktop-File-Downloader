@@ -11,7 +11,7 @@ This work is distributed for educational purposes and without any profit motive.
  - ### Paypal:
     You can donate any amount you like via **Paypal** by clicking on this button:
 
-    [![Donation Account](Images/Paypal_Donate.png)](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=E4RQEV6YF5NZY)
+    [Donation Account](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=E4RQEV6YF5NZY)
 
  - ### Envato Market:
    If you are a .NET developer, you may want to explore '**DevCase Class Library for .NET**', a huge set of APIs that I have on sale.
