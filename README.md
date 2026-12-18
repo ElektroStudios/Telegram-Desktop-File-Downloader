@@ -52,10 +52,8 @@ Because it operates on your active Telegram Desktop window, it does not require 
 
 ## 🎦 Videos
 
-<!-- Download a recorded video by clicking [here](/Video/video.mp4) -->
+https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 
-<!-- See a recorded video by clicking on the following button:
-[![Telegram Desktop File Downloader DEMO VIDEO](Images/demo_video.jpg)](https://www.youtube.com/watch?v=XXXXXXXXX)  -->
 
 ## 🤖 Features
 
