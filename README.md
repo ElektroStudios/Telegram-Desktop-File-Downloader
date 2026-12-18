@@ -114,7 +114,7 @@ To run the application directly from source:
 ```powershell
 $uv = py -B -c "import build; print(build.ensure_uv())"
 $cache = py -B -c "import build; print(build.uv_dependency_cache_directory())"
-& $uv run --cache-dir $cache --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements.txt -- python -B Source\telegram_desktop_file_downloader.py
+& $uv run --cache-dir $cache --no-project --isolated --no-python-downloads --python ">=3.11" --with-requirements requirements.txt -- python -B Source\telegram_desktop_file_downloader.py
 ```
 
 To run the test suite:
@@ -122,7 +122,7 @@ To run the test suite:
 ```powershell
 $uv = py -B -c "import build; print(build.ensure_uv())"
 $cache = py -B -c "import build; print(build.uv_dependency_cache_directory())"
-& $uv run --cache-dir $cache --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements-build.txt -- python -B -m unittest discover -s Tests -v
+& $uv run --cache-dir $cache --no-project --isolated --no-python-downloads --python ">=3.11" --with-requirements requirements-build.txt -- python -B -m unittest discover -s Tests -v
 ```
 
 See [THIRD_PARTY_NOTICES.md](Docs/THIRD_PARTY_NOTICES.md) for bundled third-party license notices.

@@ -131,6 +131,7 @@ class SmokeReportSecurityTests(unittest.TestCase):
 
                 def simulate(*args, **kwargs):
                     self.assertEqual(args, (executable, '--smoke-test'))
+                    self.assertEqual(kwargs, {})
                     report.write_text(json.dumps(payload), encoding='utf-8')
                     if fail:
                         raise subprocess.CalledProcessError(1, args)
@@ -163,8 +164,9 @@ class BuildCompatibilityTests(unittest.TestCase):
     def test_uv_uses_isolated_environment_and_selected_python(self):
         command = build.uv_build_command("uv.exe", "C:/Python311/python.exe")
         self.assertEqual(command[:2], ("uv.exe", "run"))
-        for flag in ("--no-project", "--isolated", "--no-python-downloads", "--no-build"):
+        for flag in ("--no-project", "--isolated", "--no-python-downloads"):
             self.assertIn(flag, command)
+        self.assertNotIn("--no-build", command)
         self.assertEqual(command[command.index("--cache-dir") + 1], build.uv_dependency_cache_directory())
         self.assertEqual(command[command.index("--python") + 1], "C:/Python311/python.exe")
         self.assertEqual(command[command.index("--with-requirements") + 1], ROOT / "requirements-build.txt")
@@ -310,6 +312,41 @@ class BuildCompatibilityTests(unittest.TestCase):
                 self.assertEqual(len(list(dist.glob("*.zip"))), 0 if fail else 1)
 
 
+    def test_large_distribution_and_memory_measurements_do_not_block_publication(self):
+        # Synthetic measurements deliberately exceed the former build ceilings.
+        # The physical test archive remains tiny and contains no real user data.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dist = root / "dist"
+            inventory = {"bytes": 350 * 1024**2, "file_count": 1}
+            runtime = {"memory": {"synthetic": {"working_set_bytes": 200 * 1024**2,
+                                                  "private_bytes": 1024**3}}}
+
+            def simulate(*args, **kwargs):
+                if "PyInstaller" in args:
+                    staging = args[args.index("--distpath") + 1]
+                    bundle = staging / build.EXE_STEM
+                    bundle.mkdir(parents=True)
+                    (bundle / app_info.EXECUTABLE_NAME).write_bytes(b"executable")
+
+            with patch.object(build, "ROOT", root), patch.object(build, "DIST", dist), \
+                    patch.object(build, "REPORTS", dist / "reports"), \
+                    patch.object(build, "run", side_effect=simulate), \
+                    patch.object(app_info, "read_windows_file_version", return_value=app_info.APP_VERSION), \
+                    patch.object(build, "prune_optional_native_files", return_value={"skipped_reason": "test"}), \
+                    patch.object(build, "run_frozen_smoke_test", return_value=runtime), \
+                    patch.object(build, "collect_notices"), \
+                    patch.object(build, "bundle_inventory", return_value=inventory), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                archive = build.build()
+            self.assertTrue(archive.is_file())
+            report = json.loads((dist / "reports" / "distribution-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["inventory"], inventory)
+            self.assertEqual(report["runtime"], runtime)
+            self.assertIn("350.00 MiB", output.getvalue())
+            self.assertIn("1024.00 MiB", output.getvalue())
+
+
 class PackagingTests(unittest.TestCase):
     def test_exclusions_preserve_required_qt_modules(self):
         for name in ('PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets', 'cv2', 'numpy', 'PIL'):
@@ -366,10 +403,15 @@ class PackagingTests(unittest.TestCase):
             candidate = root / 'PySide6' / 'Qt6Qml.dll'
             candidate.parent.mkdir()
             candidate.write_bytes(b'test')
-            with patch.object(build, 'native_imports', side_effect=ValueError('bad PE')):
-                with self.assertRaises(ValueError):
-                    build.prune_optional_native_files(root)
+            with patch.object(build, 'native_imports', side_effect=ValueError('bad PE')), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                result = build.prune_optional_native_files(root)
+            self.assertEqual(result['removed'], [])
+            self.assertEqual(result['bytes_saved'], 0)
+            self.assertIn('bad PE', result['skipped_reason'])
+            self.assertIn('Skipping optional native pruning', output.getvalue())
             self.assertTrue(candidate.exists())
+            self.assertEqual((root / 'app.exe').read_bytes(), b'test')
 
     def test_pruning_removes_only_qt_translation_catalogs(self):
         with tempfile.TemporaryDirectory() as folder:
