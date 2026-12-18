@@ -1,5 +1,9 @@
 """Regression checks for application metadata, portable settings and download tracking."""
 from pathlib import Path
+import contextlib
+import io
+import json
+import subprocess
 import os
 import struct
 import sys
@@ -48,6 +52,97 @@ class ApplicationInfoTests(unittest.TestCase):
         with Image.open(app_info.asset_path("App.ico")) as image:
             self.assertEqual(image.format, "ICO")
             self.assertTrue({(16, 16), (32, 32), (48, 48), (256, 256)}.issubset(image.ico.sizes()))
+
+
+class SmokeReportSecurityTests(unittest.TestCase):
+    def test_removed_command_line_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            victim = Path(folder) / 'existing.json'
+            victim.write_text('preserve me', encoding='utf-8')
+            for args in (['--smoke-test', '--smoke-report', str(victim)],
+                         ['--smoke-test', '--smoke-report=' + str(victim)],
+                         ['--smoke-test', '../outside.json'],
+                         ['--smoke-report', str(victim)]):
+                with self.subTest(args=args), patch.object(sys, 'argv', ['app', *args]), \
+                        patch.object(app, 'run_smoke_test') as smoke, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(app.entrypoint(), 2)
+                    smoke.assert_not_called()
+                self.assertEqual(victim.read_text(encoding='utf-8'), 'preserve me')
+
+    def test_successful_report_uses_fixed_name_and_isolated_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            user_settings = root / app.SETTINGS_FILENAME
+            user_settings.write_text('preserve me', encoding='utf-8')
+            result = {'memory': {'startup': {'private_bytes': 123}}}
+            with patch.object(app, 'application_directory', return_value=root), \
+                    patch.object(app, 'run_gui', return_value=result) as gui, patch.dict(os.environ):
+                self.assertEqual(app.run_smoke_test(), 0)
+            args, kwargs = gui.call_args
+            self.assertEqual(args[0].name, app.SETTINGS_FILENAME)
+            self.assertNotEqual(args[0].parent, root)
+            self.assertFalse(args[0].parent.exists())
+            self.assertEqual(kwargs, {'smoke_test': True})
+            self.assertEqual(json.loads((root / app_info.SMOKE_REPORT_FILENAME).read_text(encoding='utf-8')), result)
+            self.assertEqual(user_settings.read_text(encoding='utf-8'), 'preserve me')
+
+    def test_existing_report_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report = root / app_info.SMOKE_REPORT_FILENAME
+            report.write_text('preserve me', encoding='utf-8')
+            with patch.object(app, 'application_directory', return_value=root), patch.object(app, 'run_gui') as gui:
+                with self.assertRaises(FileExistsError):
+                    app.run_smoke_test()
+                gui.assert_not_called()
+            self.assertEqual(report.read_text(encoding='utf-8'), 'preserve me')
+
+    def test_report_hard_link_does_not_overwrite_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = root / 'existing.json'
+            target.write_text('preserve me', encoding='utf-8')
+            os.link(target, root / app_info.SMOKE_REPORT_FILENAME)
+            with patch.object(app, 'application_directory', return_value=root), patch.object(app, 'run_gui') as gui:
+                with self.assertRaises(FileExistsError):
+                    app.run_smoke_test()
+                gui.assert_not_called()
+            self.assertEqual(target.read_text(encoding='utf-8'), 'preserve me')
+
+    def test_failed_smoke_test_writes_diagnostic_to_fixed_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(app, 'application_directory', return_value=root), \
+                    patch.object(app, 'run_gui', side_effect=RuntimeError('test failure')), \
+                    patch.dict(os.environ), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(app.run_smoke_test(), 1)
+            report = json.loads((root / app_info.SMOKE_REPORT_FILENAME).read_text(encoding='utf-8'))
+            self.assertIn('RuntimeError: test failure', report['error'])
+
+    def test_builder_moves_report_out_of_bundle_on_success_or_failure(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                bundle = root / 'bundle'
+                bundle.mkdir()
+                executable = bundle / app_info.EXECUTABLE_NAME
+                report = bundle / app_info.SMOKE_REPORT_FILENAME
+                payload = {'error': 'failure'} if fail else {'memory': {}}
+
+                def simulate(*args, **kwargs):
+                    self.assertEqual(args, (executable, '--smoke-test'))
+                    report.write_text(json.dumps(payload), encoding='utf-8')
+                    if fail:
+                        raise subprocess.CalledProcessError(1, args)
+
+                with patch.object(build, 'BUILD', root), patch.object(build, 'run', side_effect=simulate):
+                    if fail:
+                        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError):
+                            build.run_frozen_smoke_test(executable)
+                    else:
+                        self.assertEqual(build.run_frozen_smoke_test(executable), payload)
+                self.assertFalse(report.exists())
+                self.assertEqual(json.loads((root / app_info.SMOKE_REPORT_FILENAME).read_text(encoding='utf-8')), payload)
 
 
 class PackagingTests(unittest.TestCase):

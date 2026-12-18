@@ -21,7 +21,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "Source"
 sys.path.insert(0, str(SOURCE))
-from app_info import APP_NAME, APP_VERSION, COMPANY_NAME, EXECUTABLE_NAME, version_text
+from app_info import APP_NAME, APP_VERSION, COMPANY_NAME, EXECUTABLE_NAME, SMOKE_REPORT_FILENAME, version_text
 
 VENV = ROOT / ".venv-build"
 DIST = ROOT / "dist"
@@ -193,6 +193,28 @@ def collect_notices(destination: Path) -> None:
     shutil.copyfile(ROOT / "Docs" / "THIRD_PARTY_NOTICES.md", destination / "THIRD_PARTY_NOTICES.md")
 
 
+def run_frozen_smoke_test(executable: Path) -> dict:
+    """Collect the fixed-name report from the fresh bundle before packaging."""
+    source_report = executable.parent / SMOKE_REPORT_FILENAME
+    smoke_report = BUILD / SMOKE_REPORT_FILENAME
+    smoke_report.unlink(missing_ok=True)
+    if source_report.exists() or source_report.is_symlink():
+        raise FileExistsError(source_report)
+    try:
+        try:
+            run(executable, "--smoke-test", timeout=90)
+        finally:
+            # Keep diagnostics on failure as well. Move the report outside the
+            # bundle so the distribution never contains build diagnostics.
+            if source_report.is_file():
+                os.replace(source_report, smoke_report)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        if smoke_report.is_file():
+            print(smoke_report.read_text(encoding="utf-8"), flush=True)
+        raise
+    return json.loads(smoke_report.read_text(encoding="utf-8"))
+
+
 def build() -> Path:
     """Run tests, freeze, validate startup and package only distributable files."""
     BUILD.mkdir(exist_ok=True)
@@ -222,15 +244,7 @@ def build() -> Path:
         pruning = prune_optional_native_files(bundle)
         # Test AFTER pruning. The native Windows platform plugin is exercised
         # without Telegram, real downloads or the user's portable settings.
-        smoke_report = BUILD / "smoke-report.json"
-        smoke_report.unlink(missing_ok=True)
-        try:
-            run(executable, "--smoke-test", "--smoke-report", smoke_report, timeout=90)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if smoke_report.is_file():
-                print(smoke_report.read_text(encoding="utf-8"), flush=True)
-            raise
-        runtime = json.loads(smoke_report.read_text(encoding="utf-8"))
+        runtime = run_frozen_smoke_test(executable)
         collect_notices(bundle)
         inventory = bundle_inventory(bundle)
         report = {"inventory": inventory, "pruning": pruning, "runtime": runtime}

@@ -21,7 +21,7 @@ import threading
 import tempfile
 import queue
 
-from app_info import APP_NAME, application_directory, application_version, asset_path, version_text, window_title_text
+from app_info import APP_NAME, SMOKE_REPORT_FILENAME, application_directory, application_version, asset_path, version_text, window_title_text
 
 # =========================== CONFIGURATION ===========================
 # Must match Telegram Desktop's configured Download path. Do not use its cache.
@@ -1194,7 +1194,7 @@ def rgb_array(image, np):
     return np.asarray(image if image.mode == 'RGB' else image.convert('RGB'))
 
 
-def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False, smoke_report=None):
+def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
     from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
     import cv2
     import numpy as np
@@ -2033,14 +2033,13 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False, smoke_report=None)
         qt_modules = sorted(name for name in sys.modules if name.startswith('PySide6.Qt'))
         if set(qt_modules) - {'PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets'}:
             raise RuntimeError(f'Unexpected Qt Python modules loaded: {qt_modules}')
-        if smoke_report is not None:
-            smoke_report.write_text(json.dumps({'memory': memory, 'qt_modules': qt_modules,
-                'qt_platform': app.platformName(), 'native_modules_at_startup': native_startup,
-                'native_modules_after_workload': windows_loaded_modules(),
-                'checks': ['metadata', 'icon', 'template matching', 'PNG round trip',
-                'preview', '800% zoom', 'repeated dialog disposal']}, indent=2), encoding='utf-8')
+        result = {'memory': memory, 'qt_modules': qt_modules,
+                  'qt_platform': app.platformName(), 'native_modules_at_startup': native_startup,
+                  'native_modules_after_workload': windows_loaded_modules(),
+                  'checks': ['metadata', 'icon', 'template matching', 'PNG round trip',
+                             'preview', '800% zoom', 'repeated dialog disposal']}
         window.close()
-        return 0
+        return result
     if USE_DARK_THEME:
         # Request a matching native title bar on supported Windows builds.
         try:
@@ -2055,10 +2054,39 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False, smoke_report=None)
     return app.exec()
 
 
+def run_smoke_test():
+    """Write a diagnostic report to a fixed, exclusively created application file.
+
+    No command-line argument controls the output path. Refuse to overwrite an
+    existing report, including an existing symbolic link or hard link.
+    """
+    with (application_directory() / SMOKE_REPORT_FILENAME).open('x', encoding='utf-8') as report:
+        try:
+            # Never read or overwrite a user's portable settings during a build check.
+            os.environ.setdefault('QT_QPA_PLATFORM', 'windows')
+            with tempfile.TemporaryDirectory(prefix='tdfd-smoke-') as directory:
+                result = run_gui(Path(directory) / SETTINGS_FILENAME, smoke_test=True)
+        except Exception:
+            error = traceback.format_exc()
+            if sys.stderr is not None:
+                print(error, file=sys.stderr, flush=True)
+            json.dump({'error': error}, report, indent=2)
+            return 1
+        json.dump(result, report, indent=2)
+        return 0
+
+
 def entrypoint():
     """Launch the application without installing or updating dependencies."""
-    smoke_test = '--smoke-test' in sys.argv[1:]
-    report = None
+    args = sys.argv[1:]
+    smoke_test = '--smoke-test' in args
+    # Reject the removed path option even without smoke-test mode. A smoke
+    # invocation accepts exactly one flag and no caller-controlled paths.
+    if any(arg == '--smoke-report' or arg.startswith('--smoke-report=') for arg in args) or (
+            smoke_test and args != ['--smoke-test']):
+        if sys.stderr is not None:
+            print('Invalid smoke-test arguments. Use --smoke-test without an output path.', file=sys.stderr)
+        return 2
     try:
         if '--version' in sys.argv[1:]:
             if sys.stdout is not None:
@@ -2071,11 +2099,7 @@ def entrypoint():
         except (AttributeError, OSError):
             pass
         if smoke_test:
-            # Never read or overwrite a user's portable settings during a build check.
-            os.environ.setdefault('QT_QPA_PLATFORM', 'windows')
-            report = Path(sys.argv[sys.argv.index('--smoke-report') + 1]) if '--smoke-report' in sys.argv else None
-            with tempfile.TemporaryDirectory(prefix='tdfd-smoke-') as directory:
-                return run_gui(Path(directory) / SETTINGS_FILENAME, smoke_test=True, smoke_report=report)
+            return run_smoke_test()
         return run_gui()
     except KeyboardInterrupt:
         return 0
@@ -2083,8 +2107,6 @@ def entrypoint():
         error = traceback.format_exc()
         if sys.stderr is not None:
             print(error, file=sys.stderr, flush=True)
-        if smoke_test and report is not None:
-            report.write_text(json.dumps({'error': error}, indent=2), encoding='utf-8')
         if os.name == 'nt' and not smoke_test:
             ctypes.windll.user32.MessageBoxW(None, error, f'{APP_NAME} — Error', 0x10)
         return 1

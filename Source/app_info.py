@@ -11,6 +11,7 @@ APP_NAME = "Telegram Desktop File Downloader"
 APP_VERSION = (1, 0, 0, 0)
 COMPANY_NAME = "ElektroStudios"
 EXECUTABLE_NAME = "Telegram Desktop File Downloader.exe"
+SMOKE_REPORT_FILENAME = "smoke-report.json"
 
 
 def version_text(version: tuple[int, int, int, int], *, short: bool = False) -> str:
