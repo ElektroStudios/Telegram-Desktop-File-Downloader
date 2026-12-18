@@ -5,7 +5,7 @@
   
   <h1>Telegram Desktop File Downloader</h1>
 
-### Visual, sequential file-download automation for Telegram Desktop on Windows
+### Batch-download files from Telegram Desktop chats via UI automation
 
 </div>
 
@@ -48,7 +48,7 @@ The application uses your existing Telegram Desktop session. It does not require
 
 ## 🖼️ Screenshots
 
-![screenshot](/Images/screenshot.png)
+![screenshot](/Images/screenshot_01.png)
 
 ## 🎦 Videos
 
@@ -70,9 +70,8 @@ The application uses your existing Telegram Desktop session. It does not require
 
 ## 📝 Requirements
 
-- Windows 10 (1809 or later) or Windows 11, x64. Windows 10 compatibility is the intended target; verify the packaged executable on the actual OS before release.
+- Windows 10 (1809 or later) or Windows 11, x64.
 - Telegram Desktop installed and signed in, with files that can be saved to a regular local directory.
-- Enough free disk space for the downloaded files.
 - Python is **not required** for the portable executable. Building from source requires Python 3.11 or later (64-bit). The build obtains uv automatically when needed.
 
 ## 🚀 Getting Started

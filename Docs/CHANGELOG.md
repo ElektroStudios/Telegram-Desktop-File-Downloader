@@ -39,4 +39,6 @@
 - Increase the default consecutive unchanged-scroll limit from five to ten while preserving saved user overrides.
 - Add a Unicode globe symbol to the GitHub status-bar link.
 
+- Change selection-dialog zoom increments from 50 to 10 percentage points for buttons and mouse-wheel input.
+
 This entry describes the initial version being prepared. It is not a record of a published release.

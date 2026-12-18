@@ -623,6 +623,11 @@ class RegressionTests(unittest.TestCase):
         # A negative result is intentional: the scrollbar clamps it to zero.
         self.assertEqual(app.preview_zoom_scroll_value(0, 20, 10, 1, 100), -70)
 
+    def test_zoom_step_is_ten_percentage_points(self):
+        self.assertAlmostEqual(app.PREVIEW_ZOOM_STEP, 0.1)
+        self.assertAlmostEqual(app.clamp_preview_zoom(1.0 + app.PREVIEW_ZOOM_STEP), 1.1)
+        self.assertAlmostEqual(app.clamp_preview_zoom(1.0 - app.PREVIEW_ZOOM_STEP), 0.9)
+
     def test_zoom_limits(self):
         self.assertEqual(app.clamp_preview_zoom(0), 0.5)
         self.assertEqual(app.clamp_preview_zoom(9), 8.0)

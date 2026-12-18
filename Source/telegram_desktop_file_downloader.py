@@ -98,8 +98,8 @@ USE_DARK_THEME = True
 # Absolute zoom limits relative to original image dimensions (0.5 = 50%).
 MIN_PREVIEW_ZOOM = 0.5
 MAX_PREVIEW_ZOOM = 8.0
-# Additive zoom increment per button press or mouse-wheel notch (0.5 = 50 percentage points).
-PREVIEW_ZOOM_STEP = 0.5
+# Additive zoom increment per button press or mouse-wheel notch (0.1 = 10 percentage points).
+PREVIEW_ZOOM_STEP = 0.1
 # Persist settings and button templates next to the executable (or script). No chat screenshots are saved.
 SETTINGS_FILENAME = 'telegram_desktop_file_downloader.settings.json'
 # Time to allow Telegram to repaint after regaining focus (seconds).
@@ -1918,7 +1918,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.button(zoom_row, 'Fit to window', view.fit_image)
             zoom_row.addWidget(W.QLabel('Zoom:'))
             zoom_out = self.button(zoom_row, '−', lambda: view.zoom(-1))
-            zoom_out.setToolTip('Zoom out by 50 percentage points')
+            zoom_out.setToolTip('Zoom out by 10 percentage points')
             zoom_out.setAccessibleName('Zoom out')
             zoom_out.setFixedWidth(max(34, zoom_out.fontMetrics().horizontalAdvance('−') + 22))
             zoom_text = W.QLabel('100%')
@@ -1926,13 +1926,13 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             zoom_text.setMinimumWidth(zoom_text.fontMetrics().horizontalAdvance('800%') + 8)
             zoom_row.addWidget(zoom_text)
             zoom_in = self.button(zoom_row, '+', lambda: view.zoom(1))
-            zoom_in.setToolTip('Zoom in by 50 percentage points')
+            zoom_in.setToolTip('Zoom in by 10 percentage points')
             zoom_in.setAccessibleName('Zoom in')
             zoom_in.setFixedWidth(max(34, zoom_in.fontMetrics().horizontalAdvance('+') + 22))
             reset_zoom = self.button(zoom_row, 'Reset zoom', lambda: view.set_zoom(1.0))
             reset_zoom.setToolTip('Reset zoom to 100%')
             zoom_row.addStretch()
-            zoom_help=W.QLabel('Mouse wheel: zoom around the cursor (50–800%, 50 percentage-point steps). Right-click and drag: pan. Left-click and drag: select.'); zoom_help.setWordWrap(True); layout.addWidget(zoom_help)
+            zoom_help=W.QLabel('Mouse wheel: zoom around the cursor (50–800%, 10 percentage-point steps). Right-click and drag: pan. Left-click and drag: select.'); zoom_help.setWordWrap(True); layout.addWidget(zoom_help)
             image_scroll=W.QScrollArea(); image_scroll.setWidgetResizable(True); image_scroll.setWidget(view)
             view.zoom_area=image_scroll; view.zoom_label=zoom_text
             layout.addWidget(image_scroll,1)
@@ -2332,8 +2332,9 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     view.zoom(1)
                     app.processEvents()
                     after = view.viewport_image_point(view.viewport_center())
-                    if any(abs(a - b) > 1 for a, b in zip(before, after)):
-                        raise RuntimeError('Button zoom did not preserve the viewport center.')
+                    if (not math.isclose(view.zoom_scale, 2.1, rel_tol=0.0, abs_tol=1e-9)
+                            or any(abs(a - b) > 1 for a, b in zip(before, after))):
+                        raise RuntimeError('Button zoom did not preserve the viewport center or apply a 10-point increment.')
                     cursor = C.QPointF(view.zoom_area.viewport().width() * 0.3,
                                        view.zoom_area.viewport().height() * 0.65)
                     before = view.viewport_image_point(cursor)
@@ -2346,9 +2347,12 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     C.QCoreApplication.sendEvent(view, event)
                     app.processEvents()
                     after = view.viewport_image_point(cursor)
-                    if (not math.isclose(view.zoom_scale, 3.0, rel_tol=0.0, abs_tol=1e-9)
+                    if (not math.isclose(view.zoom_scale, 2.2, rel_tol=0.0, abs_tol=1e-9)
                             or any(abs(a - b) > 1 for a, b in zip(before, after))):
                         raise RuntimeError('Mouse wheel zoom did not preserve the cursor anchor.')
+                    view.zoom(-1)
+                    if not math.isclose(view.zoom_scale, 2.1, rel_tol=0.0, abs_tol=1e-9):
+                        raise RuntimeError('Zoom out did not apply a 10-point decrement.')
                     view.set_zoom(MAX_PREVIEW_ZOOM)
                     app.processEvents()
                     if not math.isclose(view.zoom_scale, MAX_PREVIEW_ZOOM, rel_tol=0.0, abs_tol=1e-9):
