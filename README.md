@@ -73,7 +73,7 @@ The application uses your existing Telegram Desktop session. It does not require
 - Windows 10 (1809 or later) or Windows 11, x64. Windows 10 compatibility is the intended target; verify the packaged executable on the actual OS before release.
 - Telegram Desktop installed and signed in, with files that can be saved to a regular local directory.
 - Enough free disk space for the downloaded files.
-- Python is **not required** for the portable executable. Building from source requires Python 3.11 or later (64-bit) and uv.
+- Python is **not required** for the portable executable. Building from source requires Python 3.11 or later (64-bit). The build obtains uv automatically when needed.
 
 ## 🚀 Getting Started
 
@@ -101,19 +101,13 @@ Use **Advanced settings** to customize recognition, transfer checks and scrollin
 
 ## 🛠️ Build from Source
 
-Install [Python 3.11 or later (64-bit)](https://www.python.org/downloads/windows/) on Windows (choose the Windows installer for x86-64) and [uv](https://docs.astral.sh/uv/getting-started/installation/). To install uv once using Windows Package Manager:
-
-```powershell
-winget install --id astral-sh.uv -e
-```
-
-Open a new terminal, clone this repository and run the following command from its root:
+Install [Python 3.11 or later (64-bit)](https://www.python.org/downloads/windows/) on Windows (choose the Windows installer for x86-64), clone this repository and run the following command from its root:
 
 ```powershell
 py build.py
 ```
 
-The minimum Python version is 3.11. Newer versions are accepted when all pinned dependencies provide compatible Windows x64 binary wheels. The build uses uv with the Python interpreter selected by `py`; it does not download another interpreter or modify your global packages. uv reuses its external dependency cache.
+The minimum Python version is 3.11. Newer versions are accepted when all pinned dependencies provide compatible Windows x64 binary wheels. The build uses uv with the Python interpreter selected by `py`; it does not download another interpreter or modify your global packages. uv reuses its external dependency cache. No manual uv installation is required: the builder uses uv from PATH if available, otherwise downloads the pinned official Windows x64 release, verifies its SHA-256 and caches the executable under `%LOCALAPPDATA%\TelegramDesktopFileDownloader\BuildTools\uv`. The bootstrap does not require administrator privileges or change PATH.
 
 The build script uses a cache-backed, isolated uv environment, installs the requirements, executes the regression tests, packages the GUI with PyInstaller, checks the executable's version resource, runs the frozen executable's native Windows GUI and recognition smoke test, and produces a portable ZIP in `dist/`. All PyInstaller work files, staging files, generated specs and version resources are created in a temporary directory outside the checkout and removed when the build exits normally or raises an exception. Only the release ZIP and diagnostic reports remain in `dist/`. No project virtual environment is created. Existing legacy `.venv-build/` and `build/` directories are not automatically removed.
 
@@ -123,7 +117,7 @@ The runtime uses PySide6 Essentials (Qt Core, Gui and Widgets), OpenCV headless,
 
 The build explicitly excludes unused Python modules. It then removes selected optional native components (including Qt Quick/QML, the virtual keyboard, PDF image plugin and OpenCV video-I/O FFmpeg backend) when no retained binary imports them. Required Windows platform and image plugins, accessibility support and the software graphics fallback are preserved. The frozen executable is tested **after** pruning.
 
-`dist/reports/distribution-report.json` records the actual unpacked distribution size, file count, largest files, removed and retained optional binaries, loaded native module filenames, Qt imports and process memory at startup, after 1080p recognition, during 800% zoom and after repeated dialog use. `dist/reports/smoke-report.json` records the executable-level test results. The provisional build regression ceilings are 300 MiB of unpacked deployment files and 512 MiB of sampled private memory in that smoke workload (`MAX_BUNDLE_BYTES` and `MAX_SMOKE_PRIVATE_BYTES` in `build.py`). A value of `0` disables the respective build check. These are build checks, not measured release sizes, RAM guarantees or runtime limits.
+`dist/reports/distribution-report.json` records the actual unpacked distribution size, file count, largest files, removed and retained optional binaries, loaded native module filenames, Qt imports and process memory at startup, after 1080p recognition, during 800% zoom and after repeated dialog use. `dist/reports/smoke-report.json` records the executable-level test results. The provisional build regression ceilings are 300 MiB of unpacked deployment files and 768 MiB of sampled private memory in that smoke workload (`MAX_BUNDLE_BYTES` and `MAX_SMOKE_PRIVATE_BYTES` in `build.py`). A value of `0` disables the respective build check. These are build checks, not measured release sizes, RAM guarantees or runtime limits. The private-memory ceiling allows headroom above the observed Windows Python 3.11 smoke-test baseline (595.79 MiB private bytes and 119.68 MiB working set during maximum zoom). Private bytes measure committed private memory, not physical RAM residency.
 
 The build environment itself is not shipped. The directory index grows with the number of existing files, and the activity log intentionally has no artificial line limit; actual long-running memory usage depends on the workload.
 
@@ -136,13 +130,15 @@ dist/Telegram-Desktop-File-Downloader-1.0.0-win-x64.zip
 To run the application directly from source without creating an executable:
 
 ```powershell
-uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements.txt -- python -B Source\telegram_desktop_file_downloader.py
+$uv = py -B -c "import build; print(build.ensure_uv())"
+& $uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements.txt -- python -B Source\telegram_desktop_file_downloader.py
 ```
 
 To run the tests in an isolated environment with the build requirements:
 
 ```powershell
-uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements-build.txt -- python -B -m unittest discover -s Tests -v
+$uv = py -B -c "import build; print(build.ensure_uv())"
+& $uv run --no-project --isolated --no-build --no-python-downloads --python ">=3.11" --with-requirements requirements-build.txt -- python -B -m unittest discover -s Tests -v
 ```
 
 `Source/app_info.py` is the authoritative version for builds. `APP_VERSION` contains four components; the title bar displays the first three and derives process bitness at runtime. The frozen application reads the actual Windows executable version resource.

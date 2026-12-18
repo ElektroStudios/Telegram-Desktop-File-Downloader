@@ -1,11 +1,13 @@
 """Build a portable, windowed Windows x64 distribution with PyInstaller.
 
-Run: py build.py (uv and Python 3.11 or later, Windows x64)
+Run: py build.py (Python 3.11 or later, Windows x64)
+Downloads and verifies uv automatically if it is not already available.
 Only the build process installs dependencies; the application never does.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.metadata
 import json
 import os
@@ -15,6 +17,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
@@ -28,6 +31,16 @@ from app_info import APP_NAME, APP_VERSION, COMPANY_NAME, EXECUTABLE_NAME, SMOKE
 DIST = ROOT / "dist"
 REPORTS = DIST / "reports"
 EXE_STEM = Path(EXECUTABLE_NAME).stem
+
+# Official Windows x64 uv release used only when uv is not already on PATH.
+# Verify the archive before extracting any executable. Keep the tool outside
+# the checkout, and reuse it across builds without installing it globally.
+UV_VERSION = "0.10.0"
+UV_ARCHIVE_URL = (f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/"
+                  "uv-x86_64-pc-windows-msvc.zip")
+UV_ARCHIVE_SHA256 = "4037b444541f695cd2eb93188a9346de3e334af562381411deade0a31c7bf898"
+UV_DOWNLOAD_TIMEOUT = 60  # Network operation timeout in seconds.
+
 
 # Explicitly exclude optional frameworks and Qt bindings not used by this
 # QWidget-only application, even if a reused build environment contains them.
@@ -49,7 +62,10 @@ EXCLUDED_MODULES = (
 MAX_BUNDLE_BYTES = 300 * 1024**2
 # Private-memory ceiling for the defined synthetic GUI workload, not a limit
 # on normal operation. Set either ceiling to 0 to disable that build check.
-MAX_SMOKE_PRIVATE_BYTES = 512 * 1024**2
+# Windows baseline (Python 3.11): 595.79 MiB private bytes, 119.68 MiB
+# working set during zoom. Allow reasonable commit-charge headroom without
+# disabling regression detection; private bytes are not resident RAM.
+MAX_SMOKE_PRIVATE_BYTES = 768 * 1024**2
 
 
 def optional_native_file(path: Path) -> bool:
@@ -301,6 +317,55 @@ def build_target_error(os_name: str, platform: str, implementation: str,
     return None
 
 
+def uv_cache_directory() -> Path:
+    """Return the version-specific per-user build-tool cache, outside the checkout."""
+    local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    return local / "TelegramDesktopFileDownloader" / "BuildTools" / "uv" / UV_VERSION
+
+
+def ensure_uv() -> str:
+    """Reuse installed/cached uv or fetch the pinned, verified official binary."""
+    installed = shutil.which("uv")
+    if installed is not None:
+        return installed
+
+    cache = uv_cache_directory()
+    executable = cache / "uv.exe"
+    if executable.is_file():
+        return str(executable)
+
+    cache.mkdir(parents=True, exist_ok=True)
+    print(f"uv not found. Downloading uv {UV_VERSION} for Windows x64...", file=sys.stderr, flush=True)
+    # Stage in the same filesystem for atomic publication. Never unpack arbitrary
+    # archive paths, and never run an executable from an unverified download.
+    with tempfile.TemporaryDirectory(prefix="download-", dir=cache) as directory:
+        staging = Path(directory)
+        archive = staging / "uv.zip"
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(UV_ARCHIVE_URL, timeout=UV_DOWNLOAD_TIMEOUT) as response, archive.open("xb") as output:
+            while chunk := response.read(1024 * 1024):
+                digest.update(chunk)
+                output.write(chunk)
+        if digest.hexdigest() != UV_ARCHIVE_SHA256:
+            raise RuntimeError("uv archive SHA-256 verification failed. No executable was installed.")
+        candidate = staging / "uv.exe"
+        with zipfile.ZipFile(archive) as source:
+            members = [info for info in source.infolist()
+                       if not info.is_dir() and info.filename.rsplit("/", 1)[-1] == "uv.exe"]
+            if len(members) != 1:
+                raise RuntimeError("The verified uv archive does not contain exactly one uv.exe.")
+            with source.open(members[0]) as input_file, candidate.open("xb") as output:
+                shutil.copyfileobj(input_file, output, length=1024 * 1024)
+        # A concurrent build may have already published the same verified tool.
+        try:
+            os.replace(candidate, executable)
+        except PermissionError:
+            if not executable.is_file():
+                raise
+    print(f"uv ready: {executable}", file=sys.stderr, flush=True)
+    return str(executable)
+
+
 def uv_build_command(uv: str, interpreter: str) -> tuple[str | Path, ...]:
     """Use uv's cache-backed isolated environment, without creating a project venv."""
     return (uv, "run", "--no-project", "--isolated", "--no-python-downloads",
@@ -327,9 +392,7 @@ def main() -> int:
             parser.error("The internal build stage requires an isolated Python environment.")
         build()
     else:
-        uv = shutil.which("uv")
-        if uv is None:
-            parser.error("uv is required. Install it with: winget install --id astral-sh.uv -e")
+        uv = ensure_uv()
         try:
             run(*uv_build_command(uv, sys.executable))
         except subprocess.CalledProcessError:

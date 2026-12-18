@@ -21,4 +21,7 @@
 - Restrict executable smoke-test reports to a fixed filename and prevent overwriting existing files.
 - Use uv for isolated, cache-backed builds and keep temporary PyInstaller files outside the repository. Retain only the release ZIP and build diagnostics in `dist/`.
 
+- Bootstrap the official uv binary automatically with SHA-256 verification and a reusable per-user cache.
+- Adjust the smoke-test private-memory ceiling using the observed Windows baseline while retaining regression checks.
+
 This entry describes the initial version being prepared. It is not a record of a published release.

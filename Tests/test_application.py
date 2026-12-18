@@ -169,15 +169,67 @@ class BuildCompatibilityTests(unittest.TestCase):
         self.assertEqual(command[command.index("--with-requirements") + 1], ROOT / "requirements-build.txt")
         self.assertEqual(command[-3:], ("-B", ROOT / "build.py", "--_build-in-uv"))
 
-    def test_missing_uv_reports_installation_command(self):
+    def test_uv_on_path_skips_bootstrap(self):
+        with patch.object(build.shutil, "which", return_value="C:/Tools/uv.exe"), \
+                patch.object(build, "uv_cache_directory") as cache, \
+                patch.object(build.urllib.request, "urlopen") as download:
+            self.assertEqual(build.ensure_uv(), "C:/Tools/uv.exe")
+            cache.assert_not_called()
+            download.assert_not_called()
+
+    def test_cached_uv_skips_network(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            executable = cache / "uv.exe"
+            executable.write_bytes(b"cached")
+            with patch.object(build.shutil, "which", return_value=None), \
+                    patch.object(build, "uv_cache_directory", return_value=cache), \
+                    patch.object(build.urllib.request, "urlopen") as download:
+                self.assertEqual(build.ensure_uv(), str(executable))
+                download.assert_not_called()
+
+    def test_missing_uv_is_downloaded_verified_and_reused(self):
+        import hashlib
+        import zipfile
+
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as archive:
+            archive.writestr("uv-x86_64-pc-windows-msvc/uv.exe", b"verified uv")
+            archive.writestr("../unrelated.txt", b"not extracted")
+        data = payload.getvalue()
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / "cache"
+            with patch.object(build.shutil, "which", return_value=None), \
+                    patch.object(build, "uv_cache_directory", return_value=cache), \
+                    patch.object(build, "UV_ARCHIVE_SHA256", hashlib.sha256(data).hexdigest()), \
+                    patch.object(build.urllib.request, "urlopen", return_value=io.BytesIO(data)) as download, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                executable = Path(build.ensure_uv())
+                self.assertEqual(executable.read_bytes(), b"verified uv")
+                self.assertEqual(list(cache.iterdir()), [executable])
+                self.assertEqual(build.ensure_uv(), str(executable))
+                download.assert_called_once_with(build.UV_ARCHIVE_URL, timeout=build.UV_DOWNLOAD_TIMEOUT)
+                self.assertFalse((Path(folder) / "unrelated.txt").exists())
+
+    def test_uv_checksum_mismatch_never_publishes_executable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            with patch.object(build.shutil, "which", return_value=None), \
+                    patch.object(build, "uv_cache_directory", return_value=cache), \
+                    patch.object(build.urllib.request, "urlopen", return_value=io.BytesIO(b"invalid")), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                    build.ensure_uv()
+            self.assertEqual(list(cache.iterdir()), [])
+
+    def test_main_bootstraps_uv_and_runs_isolated_build(self):
         with patch.object(build, "build_target_error", return_value=None), \
-                patch.object(build.shutil, "which", return_value=None), \
-                patch.object(sys, "argv", ["build.py"]), patch.dict(os.environ), \
-                contextlib.redirect_stderr(io.StringIO()) as stderr:
-            with self.assertRaises(SystemExit) as error:
-                build.main()
-        self.assertEqual(error.exception.code, 2)
-        self.assertIn("winget install --id astral-sh.uv -e", stderr.getvalue())
+                patch.object(build, "ensure_uv", return_value="cached-uv.exe") as ensure, \
+                patch.object(build, "run") as run, \
+                patch.object(sys, "argv", ["build.py"]), patch.dict(os.environ):
+            self.assertEqual(build.main(), 0)
+        ensure.assert_called_once_with()
+        run.assert_called_once_with(*build.uv_build_command("cached-uv.exe", sys.executable))
 
     def test_publish_archive_keeps_only_final_file(self):
         import zipfile
