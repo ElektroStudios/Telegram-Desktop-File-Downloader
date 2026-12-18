@@ -1562,6 +1562,9 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.replace_index=None
             self.hwnd=self.bounds=self.capture_bounds=self.region=None
             self.matches=[]; self.events=queue.Queue(); self.running=False; self.capture_pending=False
+            self.worker_thread=None
+            self.close_requested=False
+            self.close_confirmation_open=False
             self.stats=AutomationStats()
             central=W.QWidget(self); self.setCentralWidget(central)
             layout=W.QVBoxLayout(central)
@@ -2083,7 +2086,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.refresh_patterns(); self.show_matches()
 
         def start(self):
-            if self.stage!='preview' or self.running: return
+            if self.stage!='preview' or self.running or self.close_requested: return
             if not self.capture_hwnd or not user32.IsWindow(self.capture_hwnd) or not telegram_window(user32,self.capture_hwnd):
                 W.QMessageBox.warning(self,'Capture required','Capture Telegram again before starting.'); return
             self.hwnd=self.capture_hwnd
@@ -2145,7 +2148,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     # the preview while Telegram is still foreground and unobstructed.
                     preview=None
                     try:
-                        if user32.GetForegroundWindow()==self.hwnd and window_bounds(user32,self.hwnd)==self.bounds:
+                        if not self.close_requested and user32.GetForegroundWindow()==self.hwnd and window_bounds(user32,self.hwnd)==self.bounds:
                             x,y,w,h=self.region
                             screen=gui.screenshot()
                             if user32.GetForegroundWindow()==self.hwnd and window_bounds(user32,self.hwnd)==self.bounds:
@@ -2156,7 +2159,14 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     except Exception:
                         self.events.put(('log','Could not refresh the preview automatically.'))
                     self.events.put((kind,(msg,preview)))
-            threading.Thread(target=worker,daemon=False).start()
+            self.worker_thread=threading.Thread(target=worker,daemon=False)
+            try:
+                self.worker_thread.start()
+            except Exception as exc:
+                self.worker_thread=None
+                self.events.put(('log',traceback.format_exc()))
+                self.events.put(('progress',('finished',None,time.monotonic())))
+                self.events.put(('error',(str(exc),None)))
 
         def poll(self):
             try:
@@ -2177,6 +2187,12 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                             if not self.stop_event.is_set(): self.set_status('Automation running')
                         elif event=='finished': self.stats.finish(now)
                         continue
+                    # A terminal event is posted only after automation has unwound its
+                    # native resource contexts and finished all preview work. Join here,
+                    # never while waiting for cancellation or for a foreground change.
+                    if self.worker_thread is not None:
+                        self.worker_thread.join()
+                        self.worker_thread=None
                     msg,preview=payload; self.write(msg)
                     self.stats.finish(time.monotonic())
                     self.running=False; self.stage='preview'
@@ -2194,12 +2210,43 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     # Do not steal focus from Telegram or another application.
             except queue.Empty: pass
             self.refresh_statistics()
+            if self.close_requested and not self.running:
+                self.close()
 
         def closeEvent(self,event):
-            if self.running or self.capture_pending: event.ignore()
-            else:
-                self.persist()
-                event.accept()
+            if self.capture_pending or self.close_confirmation_open:
+                event.ignore()
+                return
+            if self.running and not self.close_requested:
+                self.close_confirmation_open=True
+                try:
+                    answer=W.QMessageBox.question(
+                        self, 'Confirm exit',
+                        'Automation is still running. Stop automation and exit?\n\n'
+                        'Telegram may continue a download that has already started.',
+                        W.QMessageBox.StandardButton.Yes | W.QMessageBox.StandardButton.No,
+                        W.QMessageBox.StandardButton.No)
+                finally:
+                    self.close_confirmation_open=False
+                if answer != W.QMessageBox.StandardButton.Yes:
+                    event.ignore()
+                    return
+                self.close_requested=True
+                self.request_stop()
+            if self.running:
+                if self.worker_thread is not None:
+                    # Keep processing events until the worker releases its hotkey,
+                    # watcher and any native handles. poll() will close the window.
+                    event.ignore()
+                    return
+                # The start is still queued; no worker owns native resources yet.
+                # Its callbacks check stop_event before doing any work.
+                self.running=False
+                self.stats.finish(time.monotonic())
+            self.settings_timer.stop()
+            self.persist()
+            self.timer.stop()
+            event.accept()
 
     C.QLocale.setDefault(C.QLocale(C.QLocale.Language.English, C.QLocale.Country.UnitedStates))
     app=W.QApplication(sys.argv[:1]); app.setQuitOnLastWindowClosed(True)

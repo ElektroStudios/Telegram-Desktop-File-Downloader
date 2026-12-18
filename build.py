@@ -266,7 +266,7 @@ def run(*args: str | Path) -> None:
 
 
 def collect_notices(destination: Path) -> None:
-    """Copy available upstream license/notice files without modifying DLLs."""
+    """Copy missing upstream notices; retain identical bundled metadata in place."""
     notices = destination / "ThirdPartyLicenses"
     notices.mkdir(exist_ok=True)
     package_names = ("PySide6-Essentials", "shiboken6", "numpy", "opencv-python-headless", "Pillow", "PyInstaller")
@@ -283,6 +283,16 @@ def collect_notices(destination: Path) -> None:
                 continue
             source = Path(distribution.locate_file(item))
             if source.is_file():
+                # PyInstaller can already collect wheel metadata and its licenses.
+                # Keep those originals and copy only missing or different notices.
+                bundled = (destination / item, destination / "_internal" / item)
+                try:
+                    already_bundled = any(path.is_file() and identical_files(source, path) for path in bundled)
+                except OSError:
+                    # If identity cannot be verified, keep the upstream notice.
+                    already_bundled = False
+                if already_bundled:
+                    continue
                 target = notices / name / Path(*parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)

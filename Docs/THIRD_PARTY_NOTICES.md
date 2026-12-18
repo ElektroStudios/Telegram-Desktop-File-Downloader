@@ -1,6 +1,6 @@
 # Third-party components
 
-Telegram Desktop File Downloader is an independent Apache-2.0 project. Its dependencies and their bundled native libraries retain their own licenses. The distribution build copies available upstream license and notice files to `ThirdPartyLicenses/` and records package versions there.
+Telegram Desktop File Downloader is an independent Apache-2.0 project. Its dependencies and their bundled native libraries retain their own licenses. The distribution retains bundled upstream license and notice files, copies missing notices to `ThirdPartyLicenses/`, and records package versions there.
 
 | Component | Upstream project and source |
 | --- | --- |

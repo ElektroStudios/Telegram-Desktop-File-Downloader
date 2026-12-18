@@ -9,8 +9,10 @@ import struct
 import sys
 import tempfile
 import time
+import threading
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Source"))
@@ -348,6 +350,44 @@ class BuildCompatibilityTests(unittest.TestCase):
 
 
 class PackagingTests(unittest.TestCase):
+    def test_notice_collection_skips_identical_bundled_files_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            installed, bundle = root / 'installed', root / 'bundle'
+            bundle.mkdir()
+            relative = Path('numpy-1.0.dist-info/licenses/numpy')
+            same = relative / 'core/LICENSE.txt'
+            legacy = relative / 'fft/LICENSE.txt'
+            different = relative / 'random/LICENSE.txt'
+            missing = relative / 'linalg/LICENSE.txt'
+            for item in (same, legacy, different, missing):
+                source = installed / item
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(b'upstream ' + item.parent.name.encode())
+            for item, prefix, content in ((same, bundle / '_internal', (installed / same).read_bytes()),
+                                          (legacy, bundle, (installed / legacy).read_bytes()),
+                                          (different, bundle / '_internal', b'different license')):
+                target = prefix / item
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+
+            def distribution(name):
+                return SimpleNamespace(version='1.0', files=[same, legacy, different, missing] if name == 'numpy' else [],
+                                       locate_file=lambda item: installed / item)
+
+            with patch.object(build.importlib.metadata, 'distribution', side_effect=distribution):
+                build.collect_notices(bundle)
+            notices = bundle / 'ThirdPartyLicenses' / 'numpy'
+            self.assertFalse((notices / same).exists())
+            self.assertFalse((notices / legacy).exists())
+            for item in (different, missing):
+                self.assertEqual((notices / item).read_bytes(), (installed / item).read_bytes())
+            self.assertEqual((bundle / '_internal' / same).read_bytes(), (installed / same).read_bytes())
+            self.assertEqual((bundle / legacy).read_bytes(), (installed / legacy).read_bytes())
+            self.assertEqual((bundle / '_internal' / different).read_bytes(), b'different license')
+            self.assertIn('numpy==1.0', (bundle / 'ThirdPartyLicenses/versions.txt').read_text(encoding='utf-8'))
+            self.assertTrue((bundle / 'THIRD_PARTY_NOTICES.md').is_file())
+
     def test_exclusions_preserve_required_qt_modules(self):
         for name in ('PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets', 'cv2', 'numpy', 'PIL'):
             self.assertNotIn(name, build.EXCLUDED_MODULES)
@@ -690,6 +730,148 @@ class RegressionTests(unittest.TestCase):
     def test_zoom_limits(self):
         self.assertEqual(app.clamp_preview_zoom(0), 0.5)
         self.assertEqual(app.clamp_preview_zoom(9), 8.0)
+
+
+class AutomationShutdownTests(unittest.TestCase):
+    def test_focus_pause_cancellation_releases_hotkey_and_watcher(self):
+        user32 = MagicMock()
+        user32.RegisterHotKey.return_value = True
+        user32.PeekMessageW.return_value = False
+        user32.GetForegroundWindow.return_value = 2  # Telegram is not foreground.
+        gui = MagicMock()
+        stop = threading.Event()
+        watcher = MagicMock()
+        watcher.__enter__.return_value = watcher
+        progress = []
+
+        def on_progress(kind, value, now):
+            progress.append(kind)
+            if kind == 'paused':
+                stop.set()
+
+        with patch.object(app, 'WindowsDirectoryWatcher', return_value=watcher), \
+                patch.object(app.time, 'sleep'):
+            with self.assertRaises(app.UserAbort):
+                app.automate(gui, None, None, user32, 1, (0, 0, 100, 100),
+                             (0, 0, 100, 100), (), None, Path('.'), lambda _: None,
+                             stop_event=stop, on_progress=on_progress)
+        self.assertEqual(progress, ['paused'])
+        watcher.__exit__.assert_called_once()
+        user32.RegisterHotKey.assert_called_once()
+        user32.UnregisterHotKey.assert_called_once_with(None, 1)
+        gui.click.assert_not_called()
+        gui.scroll.assert_not_called()
+
+    def test_hotkey_released_if_watcher_cannot_start(self):
+        user32 = MagicMock()
+        user32.RegisterHotKey.return_value = True
+        watcher = MagicMock()
+        watcher.__enter__.side_effect = OSError('watcher unavailable')
+        with patch.object(app, 'WindowsDirectoryWatcher', return_value=watcher):
+            with self.assertRaisesRegex(OSError, 'watcher unavailable'):
+                app.automate(MagicMock(), None, None, user32, 1, (0, 0, 100, 100),
+                             (0, 0, 100, 100), (), None, Path('.'), lambda _: None)
+        user32.UnregisterHotKey.assert_called_once_with(None, 1)
+
+    def test_window_close_confirms_and_waits_for_worker_cleanup(self):
+        try:
+            from PySide6 import QtWidgets as W
+        except ModuleNotFoundError as exc:
+            if exc.name == 'PySide6':
+                self.skipTest('PySide6 is unavailable in this test environment')
+            raise
+
+        user32 = MagicMock()
+        user32.RegisterHotKey.return_value = True
+        user32.PeekMessageW.return_value = False
+        foreground_checked = threading.Event()
+        cleanup_started = threading.Event()
+        allow_cleanup = threading.Event()
+        watcher = MagicMock()
+        watcher.__enter__.return_value = watcher
+
+        def foreground():
+            foreground_checked.set()
+            return 2  # Different from the captured Telegram HWND.
+
+        def cleanup(*_):
+            cleanup_started.set()
+            allow_cleanup.wait(10)
+
+        user32.GetForegroundWindow.side_effect = foreground
+        watcher.__exit__.side_effect = cleanup
+        buttons = W.QMessageBox.StandardButton
+
+        def exercise(*_):
+            qtapp = W.QApplication.instance()
+            window = next(w for w in qtapp.topLevelWidgets() if isinstance(w, W.QMainWindow))
+            window.hwnd = 1
+            window.bounds = (0, 0, 100, 100)
+            window.region = (0, 0, 100, 100)
+            window.reference = object()
+            window.running = True
+            window.stats.begin(time.monotonic())
+            window.launch(Path('.'), 'older')
+            worker = window.worker_thread
+            try:
+                self.assertIsNotNone(worker)
+                self.assertTrue(foreground_checked.wait(5), 'Worker did not enter the focus pause')
+                with patch.object(W.QMessageBox, 'question', return_value=buttons.No) as question:
+                    self.assertFalse(window.close())
+                    question.assert_called_once()
+                    self.assertEqual(question.call_args.args[-1], buttons.No)
+                self.assertTrue(window.isVisible())
+                self.assertTrue(window.running)
+                self.assertFalse(window.stop_event.is_set())
+
+                with patch.object(W.QMessageBox, 'question', return_value=buttons.Yes) as question:
+                    self.assertFalse(window.close())
+                    self.assertTrue(window.stop_event.is_set())
+                    self.assertTrue(cleanup_started.wait(5), 'Worker did not begin releasing resources')
+                    self.assertTrue(window.isVisible())
+                    user32.UnregisterHotKey.assert_not_called()
+                    self.assertFalse(window.close())  # A repeated close must not prompt again.
+                    question.assert_called_once()
+                allow_cleanup.set()
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+                user32.UnregisterHotKey.assert_called_once_with(None, 1)
+                window.poll()
+                self.assertFalse(window.running)
+                self.assertIsNone(window.worker_thread)
+                self.assertFalse(window.isVisible())
+            finally:
+                window.stop_event.set()
+                allow_cleanup.set()
+                if worker is not None:
+                    worker.join(5)
+                window.timer.stop()
+                window.settings_timer.stop()
+
+            # Cancellation before the worker starts must not wait for Telegram
+            # or allow a queued startup callback to launch another worker.
+            startup = type(window)()
+            startup.show()
+            startup.running = True
+            startup.stats.begin(time.monotonic())
+            with patch.object(W.QMessageBox, 'question', return_value=buttons.Yes):
+                self.assertTrue(startup.close())
+            startup.prepare_start(Path('.'), 'older')
+            startup.launch(Path('.'), 'older')
+            self.assertIsNone(startup.worker_thread)
+            self.assertTrue(startup.stop_event.is_set())
+            user32.RegisterHotKey.assert_called_once()
+            return 0
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {'QT_QPA_PLATFORM': 'offscreen'}), \
+                patch.object(app.ctypes, 'windll', SimpleNamespace(user32=user32, dwmapi=MagicMock()), create=True), \
+                patch.object(app.WindowsMouse, 'failSafeCheck'), \
+                patch.object(app, 'WindowsDirectoryWatcher', return_value=watcher), \
+                patch.object(app, 'recognition_backend', return_value=(None, None)), \
+                patch.object(W.QApplication, 'exec', new=exercise), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(app.run_gui(Path(folder) / app.SETTINGS_FILENAME), 0)
 
 
 @unittest.skipUnless(os.name == "nt", "Native Windows APIs require Windows")
