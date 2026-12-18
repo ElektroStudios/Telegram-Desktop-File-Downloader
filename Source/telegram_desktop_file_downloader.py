@@ -1441,7 +1441,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             if self.image is None or self.zoom_area is None: return
             scale = clamp_preview_zoom((self.zoom_scale if self.zoom_scale is not None else 1.0)
                                        + steps * PREVIEW_ZOOM_STEP)
-            if scale != self.zoom_scale:
+            if self.zoom_scale is None or not math.isclose(scale, self.zoom_scale, rel_tol=0.0, abs_tol=1e-9):
                 self.set_zoom(scale, anchor=anchor)
 
         def wheelEvent(self,event):
@@ -2346,11 +2346,12 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     C.QCoreApplication.sendEvent(view, event)
                     app.processEvents()
                     after = view.viewport_image_point(cursor)
-                    if view.zoom_scale != 3.0 or any(abs(a - b) > 1 for a, b in zip(before, after)):
+                    if (not math.isclose(view.zoom_scale, 3.0, rel_tol=0.0, abs_tol=1e-9)
+                            or any(abs(a - b) > 1 for a, b in zip(before, after))):
                         raise RuntimeError('Mouse wheel zoom did not preserve the cursor anchor.')
                     view.set_zoom(MAX_PREVIEW_ZOOM)
                     app.processEvents()
-                    if view.zoom_scale != MAX_PREVIEW_ZOOM:
+                    if not math.isclose(view.zoom_scale, MAX_PREVIEW_ZOOM, rel_tol=0.0, abs_tol=1e-9):
                         raise RuntimeError('Maximum zoom was not applied.')
                     zoom_samples.append(windows_memory_sample())
             except Exception as exc:
