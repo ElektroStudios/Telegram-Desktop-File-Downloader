@@ -145,6 +145,60 @@ class SmokeReportSecurityTests(unittest.TestCase):
                 self.assertEqual(json.loads((root / app_info.SMOKE_REPORT_FILENAME).read_text(encoding='utf-8')), payload)
 
 
+class BuildCompatibilityTests(unittest.TestCase):
+    def test_accepts_minimum_and_newer_python_versions(self):
+        for version in ((3, 11), (3, 12), (3, 13), (3, 14), (3, 15)):
+            with self.subTest(version=version):
+                self.assertIsNone(build.build_target_error("nt", "win-amd64", "cpython", version))
+
+    def test_rejects_unsupported_python_and_platforms(self):
+        for target in (("nt", "win-amd64", "cpython", (3, 10)),
+                       ("nt", "win32", "cpython", (3, 11)),
+                       ("nt", "win-arm64", "cpython", (3, 12)),
+                       ("posix", "linux-x86_64", "cpython", (3, 12)),
+                       ("nt", "win-amd64", "pypy", (3, 11))):
+            with self.subTest(target=target):
+                self.assertIsNotNone(build.build_target_error(*target))
+
+    def test_reuses_compatible_build_environment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            python = root / "Scripts" / "python.exe"
+            python.parent.mkdir()
+            python.touch()
+            (root / "pyvenv.cfg").touch()
+            signature = [sys.implementation.name, build.sysconfig.get_platform(), list(sys.version_info[:2])]
+            with patch.object(build, "VENV", root), \
+                    patch.object(build.subprocess, "check_output", return_value=json.dumps(signature)), \
+                    patch.object(build.venv, "EnvBuilder") as builder:
+                self.assertEqual(build.ensure_build_environment(), python)
+                builder.assert_not_called()
+
+    def test_recreates_incompatible_build_environment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            python = root / "Scripts" / "python.exe"
+            python.parent.mkdir()
+            python.touch()
+            (root / "pyvenv.cfg").touch()
+            with patch.object(build, "VENV", root), \
+                    patch.object(build.subprocess, "check_output", return_value='["cpython", "win32", [3, 10]]'), \
+                    patch.object(build.venv, "EnvBuilder") as builder:
+                self.assertEqual(build.ensure_build_environment(), python)
+                builder.assert_called_once_with(with_pip=True, clear=True)
+                builder.return_value.create.assert_called_once_with(root)
+
+    def test_preserves_unrecognized_build_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "unrelated.txt").write_text("preserve", encoding="utf-8")
+            with patch.object(build, "VENV", root), patch.object(build.venv, "EnvBuilder") as builder:
+                with self.assertRaises(RuntimeError):
+                    build.ensure_build_environment()
+                builder.assert_not_called()
+            self.assertEqual((root / "unrelated.txt").read_text(encoding="utf-8"), "preserve")
+
+
 class PackagingTests(unittest.TestCase):
     def test_exclusions_preserve_required_qt_modules(self):
         for name in ('PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets', 'cv2', 'numpy', 'PIL'):

@@ -1,6 +1,6 @@
 """Build a portable, windowed Windows x64 distribution with PyInstaller.
 
-Run: py -3.12 build.py
+Run: py build.py (Python 3.11 or later, Windows x64)
 Only the build process installs dependencies; the application never does.
 """
 from __future__ import annotations
@@ -272,21 +272,71 @@ def build() -> Path:
     return archive
 
 
+def build_target_error(os_name: str, platform: str, implementation: str,
+                       version: tuple[int, int]) -> str | None:
+    """Validate the platform and minimum Python version, without an upper bound."""
+    if os_name != "nt" or platform != "win-amd64":
+        return "Building requires Windows x64 and a 64-bit x86-64 Python installation."
+    if implementation != "cpython":
+        return "Building requires the official Python distribution from python.org (CPython)."
+    if version < (3, 11):
+        return "Python 3.11 or later (64-bit) is required."
+    return None
+
+
+def ensure_build_environment() -> Path:
+    """Reuse a compatible environment; recreate only a recognized stale build venv."""
+    python = VENV / "Scripts" / "python.exe"
+    config = VENV / "pyvenv.cfg"
+    expected = [sys.implementation.name, sysconfig.get_platform(), list(sys.version_info[:2])]
+    if python.is_file():
+        if not config.is_file():
+            raise RuntimeError(f"Not a recognized Python virtual environment: {VENV}")
+        try:
+            actual = json.loads(subprocess.check_output(
+                [str(python), "-c", "import json, sys, sysconfig; print(json.dumps("
+                 "[sys.implementation.name, sysconfig.get_platform(), list(sys.version_info[:2])]))"],
+                text=True, timeout=30))
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            print(f"Existing build environment is unusable: {error}", flush=True)
+        else:
+            if actual == expected:
+                return python
+    if config.is_file():
+        print("Recreating the incompatible or incomplete build environment.", flush=True)
+        venv.EnvBuilder(with_pip=True, clear=True).create(VENV)
+    else:
+        if VENV.exists() and any(VENV.iterdir()):
+            raise RuntimeError(f"Refusing to replace an unrecognized build directory: {VENV}")
+        venv.EnvBuilder(with_pip=True).create(VENV)
+    return python
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--_build-in-venv", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if os.name != "nt" or sysconfig.get_platform() != "win-amd64" or sys.version_info[:2] != (3, 12):
-        parser.error("The supported build target requires Windows x64 and 64-bit CPython 3.12.")
+
+    error = build_target_error(os.name, sysconfig.get_platform(),
+                               sys.implementation.name, sys.version_info[:2])
+    if error is not None:
+        parser.error(error)
+
     if args._build_in_venv:
         if Path(sys.prefix).resolve() != VENV.resolve():
             parser.error("Internal build stage must run inside .venv-build.")
         build()
     else:
-        python = VENV / "Scripts" / "python.exe"
-        if not python.is_file():
-            venv.EnvBuilder(with_pip=True).create(VENV)
-        run(python, "-m", "pip", "install", "--only-binary=:all:", "-r", ROOT / "requirements-build.txt")
+        python = ensure_build_environment()
+        # The pinned dependencies and binary-wheel availability determine whether
+        # a newer Python release can actually build the application.
+        try:
+            run(python, "-m", "pip", "install", "--only-binary=:all:", "-r", ROOT / "requirements-build.txt")
+        except subprocess.CalledProcessError:
+            print("Dependency installation failed. Check the pip output above. "
+                  "If a binary wheel is unavailable for this Python version, "
+                  "use a compatible 64-bit Python release (3.11 or later).", file=sys.stderr)
+            raise
         run(python, "-m", "pip", "check")
         run(python, Path(__file__).resolve(), "--_build-in-venv")
     return 0

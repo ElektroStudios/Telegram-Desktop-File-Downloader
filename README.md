@@ -73,7 +73,7 @@ The application uses your existing Telegram Desktop session. It does not require
 - Windows 10 (1809 or later) or Windows 11, x64. Windows 10 compatibility is the intended target; verify the packaged executable on the actual OS before release.
 - Telegram Desktop installed and signed in, with files that can be saved to a regular local directory.
 - Enough free disk space for the downloaded files.
-- Python is **not required** for the portable executable. Building from source requires 64-bit CPython 3.12.
+- Python is **not required** for the portable executable. Building from source requires Python 3.11 or later (64-bit).
 
 ## 🚀 Getting Started
 
@@ -101,11 +101,13 @@ Use **Advanced settings** to customize recognition, transfer checks and scrollin
 
 ## 🛠️ Build from Source
 
-Install [64-bit CPython 3.12](https://www.python.org/downloads/windows/) on Windows, clone this repository and run the following command from its root:
+Install [Python 3.11 or later (64-bit)](https://www.python.org/downloads/windows/) on Windows (choose the Windows installer for x86-64), clone this repository and run the following command from its root:
 
 ```powershell
-py -3.12 build.py
+py build.py
 ```
+
+The minimum Python version is 3.11. Newer versions are accepted when all pinned dependencies provide compatible Windows x64 binary wheels. The build reuses an existing compatible virtual environment or recreates it if the Python version or architecture changes.
 
 The build script creates an isolated `.venv-build`, installs the requirements, executes the regression tests, packages the GUI with PyInstaller, checks the executable's version resource, runs the frozen executable's native Windows GUI and recognition smoke test, and produces a portable ZIP in `dist/`.
 
@@ -128,7 +130,7 @@ dist/Telegram-Desktop-File-Downloader-1.0.0-win-x64.zip
 To run the application directly from source without creating an executable:
 
 ```powershell
-py -3.12 -m venv .venv
+py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe Source\telegram_desktop_file_downloader.py
 ```
