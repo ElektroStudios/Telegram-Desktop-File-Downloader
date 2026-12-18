@@ -1,4 +1,4 @@
-﻿<!-- Project tags: python, pyside6, qt, windows, telegram, desktop-application, automation -->
+<!-- Project tags: python, pyside6, qt, windows, telegram, desktop-application, automation -->
 
 <div align="center">
   <img src="/Images/App.png" width="100" alt="Logo">
@@ -20,9 +20,10 @@
     <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/stargazers"><img src="https://img.shields.io/github/stars/ElektroStudios/Telegram-Desktop-File-Downloader.svg?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg%3D%3D&label=%E2%AD%90%20Stars" alt="Stars"></a>
   <br>
   <br>
-    <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/actions/workflows/build.yml"><img src="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/actions/workflows/build.yml/badge.svg" alt="Windows build"></a>
+    <a href="https://ci.appveyor.com/project/ElektroStudios/Telegram-Desktop-File-Downloader"><img src="https://ci.appveyor.com/api/projects/status/github/ElektroStudios/Telegram-Desktop-File-Downloader?svg=true" alt="AppVeyor CI"></a>
+    <a href="https://sonarcloud.io/summary/new_code?id=ElektroStudios_Telegram-Desktop-File-Downloader"><img src="https://sonarcloud.io/api/project_badges/measure?project=ElektroStudios_Telegram-Desktop-File-Downloader&metric=alert_status" alt="SonarCloud Quality Gate"></a>
     <a href="https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest"><img src="https://img.shields.io/github/v/release/ElektroStudios/Telegram-Desktop-File-Downloader" alt="Latest Release"></a>
-    <a href="https://www.python.org/"><img src="https://img.shields.io/badge/language-Python-blue.svg?logo=python" alt="Language"></a>
+    <a href="https://www.python.org/"><img src="https://img.shields.io/badge/language-Python-blue.svg?logo=python&logoColor=white" alt="Language"></a>
     <a href="https://learn.microsoft.com/en-us/windows/apps/"><img src="https://img.shields.io/badge/platform-Windows-lightgray.svg" alt="Platform"></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/ElektroStudios/Telegram-Desktop-File-Downloader" alt="License"></a>
   <br>
@@ -44,6 +45,17 @@
 **Telegram Desktop File Downloader (TDFD)** automates repetitive file downloads from the visible interface of the official Telegram Desktop client. It recognizes download controls from screenshots, clicks them and scrolls through chat history in the selected direction. It monitors the normal download folder and waits for each transfer to complete before proceeding.
 
 The application uses your existing Telegram Desktop session. It does not require Telegram API credentials, read the private Telegram cache, access message contents through MTProto or change a chat's permissions. Use it only to save files you are authorized to download through the official client.
+
+## 🖼️ Screenshots
+
+![screenshot](/Images/screenshot.png)
+
+## 🎦 Videos
+
+<!-- Download a recorded video by clicking [here](/Video/video.mp4) -->
+
+<!-- See a recorded video by clicking on the following button:
+[![Telegram Desktop File Downloader DEMO VIDEO](Images/demo_video.jpg)](https://www.youtube.com/watch?v=XXXXXXXXX)  -->
 
 ## 🤖 Features
 
