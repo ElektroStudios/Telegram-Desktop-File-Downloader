@@ -48,6 +48,9 @@ EXCLUDED_MODULES = (
     "tkinter", "PyQt5", "PyQt6", "PySide2", "matplotlib", "scipy", "pandas",
     "sklearn", "tensorflow", "keras", "torch", "onnxruntime", "onnx", "numba",
     "IPython", "pytest", "_pytest", "PIL.ImageQt", "PIL.ImageTk",
+    # Screenshot capture and settings use Pillow RGB pixels and PNG only.
+    "PIL.AvifImagePlugin", "PIL.WebPImagePlugin", "PIL.ImageCms", "PIL.ImageMath",
+    "PIL._avif", "PIL._webp", "PIL._imagingcms", "PIL._imagingmath",
     *(f"PySide6.{name}" for name in (
         "QtCharts", "QtDataVisualization", "QtGraphs", "QtQml", "QtQuick",
         "QtQuickWidgets", "QtQuick3D", "QtWebEngineCore", "QtWebEngineWidgets",
@@ -72,11 +75,31 @@ def optional_native_file(path: Path) -> bool:
     """Match only native components for features this application never uses."""
     parts = tuple(part.lower() for part in path.parts)
     name = path.name.lower()
-    if "pyside6" in parts and "plugins" in parts:
+    if "pyside6" in parts and "plugins" in parts and name.endswith(".dll"):
+        # The application uses one Windows platform, PNG previews (built into
+        # QtGui), an ICO application icon, and QWidget styles. It never opens
+        # arbitrary image files through Qt or uses the alternate platforms.
+        if "imageformats" in parts:
+            return name in {"qgif.dll", "qicns.dll", "qjpeg.dll", "qsvg.dll", "qtga.dll",
+                            "qtiff.dll", "qwbmp.dll", "qwebp.dll", "qpdf.dll"}
+        if "platforms" in parts:
+            return name in {"qdirect2d.dll", "qminimal.dll", "qoffscreen.dll"}
+        if "iconengines" in parts:
+            return name == "qsvgicon.dll"
+        if "generic" in parts:
+            return name == "qtuiotouchplugin.dll"
         return (name == "qtvirtualkeyboardplugin.dll" or
                 ("platforminputcontexts" in parts and "virtualkeyboard" in name) or
-                ("imageformats" in parts and name == "qpdf.dll") or
-                ("qmltooling" in parts and name.endswith(".dll")))
+                "qmltooling" in parts)
+    if "pil" in parts and name.endswith(".pyd"):
+        return name.split(".", 1)[0] in {"_avif", "_webp", "_imagingcms", "_imagingmath"}
+    if name in {"qt6network.dll", "qt6svg.dll"}:
+        # May still be required by another retained Qt binary. The PE graph
+        # below, not the absence of a Python import, makes the final decision.
+        return True
+    if "pyside6" in parts and name == "opengl32sw.dll":
+        # QWidget/QPainter raster UI; no OpenGL widgets or Qt Quick scenes.
+        return True
     if name.endswith(".dll") and name.startswith((
         "qt6qml", "qt6quick", "qt6virtualkeyboard", "qt6pdf", "qt6charts",
         "qt6datavisualization", "qt6graphs", "qt6webengine", "qt6multimedia",
@@ -104,33 +127,94 @@ def native_imports(path: Path) -> set[str]:
         pe.close()
 
 
+def optional_translation(path: Path) -> bool:
+    """The UI is English-only and never installs a QTranslator."""
+    parts = tuple(part.lower() for part in path.parts)
+    return (len(parts) >= 3 and parts[-3:-1] == ("pyside6", "translations")
+            and path.suffix.lower() == ".qm")
+
+
+def identical_files(first: Path, second: Path) -> bool:
+    if first.stat().st_size != second.stat().st_size:
+        return False
+    with first.open("rb") as a, second.open("rb") as b:
+        return hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest()
+
+
+def duplicate_numpy_dlls(bundle: Path, retained: set[Path], imports: dict[Path, set[str]]) -> set[Path]:
+    """Drop only byte-identical root copies not needed outside NumPy.
+
+    Keep NumPy's wheel-relative DLL directory intact. The frozen recognition
+    loader explicitly registers it before importing NumPy. If another retained
+    binary imports a duplicate, keep the root copy for that consumer.
+    """
+    internal = bundle / "_internal"
+    libs = internal / "numpy.libs"
+    if not libs.is_dir():
+        return set()
+    root_by_name = {path.name.lower(): path for path in retained
+                    if path.parent == internal and path.suffix.lower() == ".dll"}
+    duplicates = set()
+    for canonical in libs.iterdir():
+        if canonical not in retained or canonical.suffix.lower() != ".dll":
+            continue
+        root = root_by_name.get(canonical.name.lower())
+        if root is not None and identical_files(root, canonical):
+            duplicates.add(root)
+    # A surviving root DLL may itself import another duplicate. Iterate until
+    # all non-NumPy consumers (including transitive ones) keep their root copy.
+    while True:
+        outside_imports = set()
+        for path in retained - duplicates:
+            relative = path.relative_to(internal) if path.is_relative_to(internal) else None
+            if relative is not None and relative.parts[0].lower() in {"numpy", "numpy.libs"}:
+                continue
+            outside_imports.update(imports[path])
+        needed = {path for path in duplicates if path.name.lower() in outside_imports}
+        if not needed:
+            return duplicates
+        duplicates.difference_update(needed)
+
+
 def prune_optional_native_files(bundle: Path) -> dict:
-    """Remove only known optional binaries not needed by any retained PE file."""
-    binaries = [path for path in bundle.rglob("*") if path.is_file()
-                and path.suffix.lower() in (".dll", ".pyd", ".exe")]
+    """Audit native dependencies, remove explicit unused features and duplicates."""
+    files = [path for path in bundle.rglob("*") if path.is_file()]
+    binaries = {path for path in files if path.suffix.lower() in (".dll", ".pyd", ".exe")}
     candidates = {path for path in binaries if optional_native_file(path.relative_to(bundle))}
-    if not candidates:
-        return {"removed": [], "retained": [], "bytes_saved": 0}
+    translations = {path for path in files if optional_translation(path.relative_to(bundle))}
     by_name = {}
     for path in candidates:
         by_name.setdefault(path.name.lower(), set()).add(path)
+    # Complete the analysis before deleting any file; fail closed on invalid PE.
     required = set()
-    pending = list(set(binaries) - candidates)
+    imports = {}
+    pending = list(binaries - candidates)
     while pending:
-        for name in native_imports(pending.pop()):
+        path = pending.pop()
+        imports[path] = native_imports(path)
+        for name in imports[path]:
             for dependency in by_name.get(name, ()):
                 if dependency not in required:
                     required.add(dependency)
                     pending.append(dependency)
+    retained = (binaries - candidates) | required
+    duplicates = duplicate_numpy_dlls(bundle, retained, imports)
     removed = []
     saved = 0
-    for path in sorted(candidates - required):
+    for path in sorted((candidates - required) | translations | duplicates):
         saved += path.stat().st_size
         removed.append(path.relative_to(bundle).as_posix())
         path.unlink()
+    # Remove empty plugin/translation directories, but never arbitrary trees.
+    qt = bundle / "_internal" / "PySide6"
+    if qt.is_dir():
+        for path in sorted((p for p in qt.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+            if not any(path.iterdir()):
+                path.rmdir()
     result = {"removed": removed, "retained": [p.relative_to(bundle).as_posix() for p in sorted(required)],
-              "bytes_saved": saved}
-    print(f"Optional native files removed: {len(removed)} ({saved / 1024**2:.2f} MiB).", flush=True)
+              "bytes_saved": saved, "translations_removed": len(translations),
+              "duplicate_dlls_removed": [p.relative_to(bundle).as_posix() for p in sorted(duplicates)]}
+    print(f"Optional/duplicate files removed: {len(removed)} ({saved / 1024**2:.2f} MiB).", flush=True)
     if required:
         print("Kept optional candidates referenced by retained binaries: " + ", ".join(result["retained"]))
     return result

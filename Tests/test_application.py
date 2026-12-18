@@ -300,14 +300,22 @@ class PackagingTests(unittest.TestCase):
         for name in ('PySide6.QtCharts', 'PySide6.QtQuick', 'tensorflow', 'scipy', 'PyQt6'):
             self.assertIn(name, build.EXCLUDED_MODULES)
 
-    def test_pruning_preserves_required_and_dynamic_fallback_binaries(self):
+    def test_pruning_preserves_required_binaries_and_targets_unused_plugins(self):
         for name in ('PySide6/Qt6Core.dll', 'PySide6/Qt6Gui.dll', 'PySide6/Qt6Widgets.dll',
                      'PySide6/plugins/platforms/qwindows.dll', 'PySide6/plugins/imageformats/qico.dll',
-                     'PySide6/opengl32sw.dll', 'cv2/cv2.pyd', 'numpy.libs/openblas.dll'):
+                     'PySide6/plugins/styles/qmodernwindowsstyle.dll', 'cv2/cv2.pyd', 'numpy.libs/openblas.dll',
+                     'Qt6Widgets.dll', 'shiboken6.abi3.dll', 'PIL/_imaging.cp311-win_amd64.pyd'):
             self.assertFalse(build.optional_native_file(Path(name)), name)
         for name in ('PySide6/Qt6Qml.dll', 'PySide6/Qt6Quick.dll', 'PySide6/Qt6Pdf.dll',
                      'PySide6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll',
-                     'PySide6/plugins/imageformats/qpdf.dll', 'cv2/opencv_videoio_ffmpeg4130_64.dll'):
+                     'PySide6/plugins/imageformats/qpdf.dll', 'cv2/opencv_videoio_ffmpeg4130_64.dll',
+                     'PySide6/opengl32sw.dll', 'Qt6Network.dll', 'Qt6Svg.dll',
+                     'PySide6/plugins/platforms/qoffscreen.dll', 'PySide6/plugins/platforms/qminimal.dll',
+                     'PySide6/plugins/iconengines/qsvgicon.dll', 'PySide6/plugins/generic/qtuiotouchplugin.dll',
+                     'PySide6/plugins/platforms/qdirect2d.dll',
+                     *('PIL/'+name+'.cp311-win_amd64.pyd' for name in ('_avif','_webp','_imagingcms','_imagingmath')),
+                     *('PySide6/plugins/imageformats/'+name+'.dll' for name in
+                       ('qgif','qicns','qjpeg','qsvg','qtga','qtiff','qwbmp','qwebp'))):
             self.assertTrue(build.optional_native_file(Path(name)), name)
 
     def test_pruning_follows_native_dependency_chains(self):
@@ -345,6 +353,113 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     build.prune_optional_native_files(root)
             self.assertTrue(candidate.exists())
+
+    def test_pruning_removes_only_qt_translation_catalogs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            translation = root / '_internal/PySide6/translations/qtbase_en.qm'
+            other = root / '_internal/Other/translations/custom.qm'
+            for path in (translation, other):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'catalog')
+            with patch.object(build, 'native_imports', return_value=set()):
+                result = build.prune_optional_native_files(root)
+            self.assertEqual(result['translations_removed'], 1)
+            self.assertFalse(translation.exists())
+            self.assertTrue(other.exists())
+            self.assertEqual(result['bytes_saved'], 7)
+
+    def test_numpy_duplicates_are_removed_only_when_identical_and_unneeded_outside_numpy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            internal = root / '_internal'
+            libs = internal / 'numpy.libs'
+            core = internal / 'numpy/_core'
+            libs.mkdir(parents=True); core.mkdir(parents=True)
+            openblas = 'libscipy_openblas64_test.dll'
+            runtime = 'msvcp140-hash.dll'
+            different = 'different.dll'
+            for name in (openblas, runtime, different):
+                (libs/name).write_bytes(b'canonical')
+                (internal/name).write_bytes(b'canonical' if name != different else b'different')
+            numpy_core = core / '_multiarray_umath.pyd'; numpy_core.touch()
+            external = internal / 'external.pyd'; external.touch()
+            def imports(path):
+                if path == numpy_core: return {openblas}
+                if path.name == openblas: return {runtime}
+                return set()
+            with patch.object(build, 'native_imports', side_effect=imports):
+                result = build.prune_optional_native_files(root)
+            self.assertEqual(set(result['duplicate_dlls_removed']), {'_internal/'+openblas, '_internal/'+runtime})
+            self.assertTrue((libs/openblas).exists() and (libs/runtime).exists())
+            self.assertTrue((internal/different).exists())
+            # External consumer forces the root DLL and its transitive dependency to remain.
+            for name in (openblas, runtime):
+                (internal/name).write_bytes(b'canonical')
+            with patch.object(build, 'native_imports', side_effect=lambda path: {openblas} if path == external else imports(path)):
+                result = build.prune_optional_native_files(root)
+            self.assertEqual(result['duplicate_dlls_removed'], [])
+            self.assertTrue((internal/openblas).exists() and (internal/runtime).exists())
+
+    def test_network_and_svg_retained_when_native_imports_require_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('app.exe','Qt6Widgets.dll','Qt6Network.dll','Qt6Svg.dll'):
+                (root/name).touch()
+            imports = {'Qt6Widgets.dll': {'qt6network.dll'}}
+            with patch.object(build, 'native_imports', side_effect=lambda path: imports.get(path.name,set())):
+                result = build.prune_optional_native_files(root)
+            self.assertTrue((root/'Qt6Network.dll').exists())
+            self.assertFalse((root/'Qt6Svg.dll').exists())
+            self.assertEqual(result['retained'], ['Qt6Network.dll'])
+
+    def run_without_site_hooks(self, code, timeout):
+        # Some development environments preload NumPy in sitecustomize. Disable
+        # site hooks while preserving the active interpreter's package paths.
+        package_paths = [path for path in sys.path if path and Path(path).name == 'site-packages']
+        prefix = 'import sys; sys.path.extend(' + repr(package_paths) + ')\n'
+        subprocess.run([sys.executable, '-B', '-S', '-c', prefix+code], cwd=ROOT/'Source', check=True, timeout=timeout)
+
+    def test_png_settings_round_trip_does_not_import_numerical_libraries(self):
+        code = """
+import sys
+from PIL import Image, ImageGrab, ImageStat
+import telegram_desktop_file_downloader as app
+assert 'numpy' not in sys.modules and 'cv2' not in sys.modules
+image=Image.new('RGB',(16,12),(15,29,100))
+encoded=app.encode_pattern(image)
+restored=app.decode_pattern(encoded)
+assert restored.tobytes()==image.tobytes()
+assert max(ImageStat.Stat(restored).stddev)==0
+assert 'numpy' not in sys.modules and 'cv2' not in sys.modules
+"""
+        self.run_without_site_hooks(code, timeout=30)
+
+    def test_pattern_compatibility_with_existing_opencv_png(self):
+        import cv2
+        import numpy as np
+        import base64
+        pattern=np.arange(12*16*3,dtype=np.uint8).reshape((12,16,3))
+        ok, png=cv2.imencode('.png', cv2.cvtColor(pattern,cv2.COLOR_RGB2BGR))
+        self.assertTrue(ok)
+        decoded=app.decode_pattern(base64.b64encode(png.tobytes()).decode('ascii'))
+        self.assertTrue(np.array_equal(app.rgb_array(decoded,np),pattern))
+        ok=np.array_equal(cv2.cvtColor(cv2.imdecode(np.frombuffer(base64.b64decode(app.encode_pattern(decoded)),dtype=np.uint8),cv2.IMREAD_COLOR),cv2.COLOR_BGR2RGB),pattern)
+        self.assertTrue(ok)
+
+    def test_backend_sets_thread_limits_before_import(self):
+        code = """
+import os, sys
+import telegram_desktop_file_downloader as app
+assert 'numpy' not in sys.modules and 'cv2' not in sys.modules
+os.environ['OPENBLAS_NUM_THREADS']='16'
+cv2,np=app.recognition_backend()
+assert os.environ['OPENBLAS_NUM_THREADS']=='1'
+assert os.environ['OPENBLAS_DEFAULT_NUM_THREADS']=='1'
+assert cv2.getNumThreads() <= 4
+assert app.recognition_backend() == (cv2,np)
+"""
+        self.run_without_site_hooks(code, timeout=60)
 
     def test_rgb_array_preserves_pixels_without_mutable_copy(self):
         from PIL import Image

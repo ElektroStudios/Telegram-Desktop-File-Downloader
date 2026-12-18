@@ -26,4 +26,9 @@
 
 - Move the workflow controls to the left and the capture preview to the right, with an adjustable splitter, preview-first resizing and backward-compatible saved panel widths.
 
+- Defer NumPy and OpenCV initialization until visual recognition is needed, including when restoring saved patterns. Limit OpenBLAS to one thread and OpenCV to four workers.
+- Remove unused Qt translation catalogs, alternative platform and image plugins, optional graphics/network libraries where native dependencies permit, and unused Pillow codec extensions.
+- Eliminate verified identical NumPy DLL duplicates when no other retained binary needs the root copy; retain the wheel-relative DLL directory.
+- Expand frozen memory diagnostics to isolate startup, saved pattern rendering and numerical library initialization.
+
 This entry describes the initial version being prepared. It is not a record of a published release.

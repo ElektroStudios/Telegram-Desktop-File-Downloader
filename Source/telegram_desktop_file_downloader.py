@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import ctypes
 import base64
+from functools import lru_cache
+from io import BytesIO
 import json
 import math
 from ctypes import wintypes
@@ -1212,10 +1214,51 @@ def rgb_array(image, np):
     return np.asarray(image if image.mode == 'RGB' else image.convert('RGB'))
 
 
+# Keep native DLL search registrations alive for the process lifetime.
+_recognition_dll_directory = None
+
+
+@lru_cache(maxsize=1)
+def recognition_backend():
+    """Load numerical libraries on demand, with no unnecessary BLAS workers."""
+    global _recognition_dll_directory
+    # NumPy's OpenBLAS backend may commit substantial memory per worker on
+    # Windows. This app never performs BLAS matrix operations. Set the limit
+    # BEFORE importing NumPy or OpenCV (which itself imports NumPy).
+    os.environ['OPENBLAS_NUM_THREADS'] = '1'
+    os.environ['OPENBLAS_DEFAULT_NUM_THREADS'] = '1'
+    if os.name == 'nt' and getattr(sys, 'frozen', False):
+        libs = Path(sys._MEIPASS) / 'numpy.libs'
+        if libs.is_dir() and _recognition_dll_directory is None:
+            _recognition_dll_directory = os.add_dll_directory(str(libs))
+    import numpy as np
+    import cv2
+    # Bound OpenCV's own worker pool separately from BLAS; color matching
+    # still uses OpenCV's optimized native implementation.
+    cv2.setNumThreads(min(4, os.cpu_count() or 1))
+    return cv2, np
+
+
+def decode_pattern(encoded):
+    """Restore an RGB PNG pattern without initializing numerical libraries."""
+    from PIL import Image
+    if not isinstance(encoded, str) or len(encoded) > 400000:
+        raise ValueError('Invalid template size')
+    with Image.open(BytesIO(base64.b64decode(encoded, validate=True)), formats=['PNG']) as image:
+        if not (8 <= image.width <= 320 and 6 <= image.height <= 160):
+            raise ValueError('Invalid template dimensions')
+        return image.convert('RGB')
+
+
+def encode_pattern(image):
+    """Keep the existing base64 PNG settings format, without OpenCV."""
+    with BytesIO() as output:
+        image.save(output, format='PNG')
+        return base64.b64encode(output.getvalue()).decode('ascii')
+
+
 def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
     from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
-    import cv2
-    import numpy as np
     user32 = ctypes.windll.user32
     user32.GetForegroundWindow.restype = wintypes.HWND
     for name in ('GetWindowRect', 'IsWindowVisible', 'IsIconic', 'IsWindow', 'SetForegroundWindow'):
@@ -1414,6 +1457,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.stage='empty'
             self.image=self.chat=self.reference=None
             self.template=()
+            self.array_template_source=None; self.array_templates=()
             self.capture_hwnd=None
             self.replace_index=None
             self.hwnd=self.bounds=self.capture_bounds=self.region=None
@@ -1507,10 +1551,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             restored=[]
             for encoded in data.get('patterns',[]) if isinstance(data.get('patterns',[]),list) else []:
                 try:
-                    if not isinstance(encoded,str) or len(encoded)>400000: raise ValueError('Invalid template size')
-                    patch=cv2.imdecode(np.frombuffer(base64.b64decode(encoded,validate=True),dtype=np.uint8),cv2.IMREAD_COLOR)
-                    if patch is None or not (6<=patch.shape[0]<=160 and 8<=patch.shape[1]<=320): raise ValueError('Invalid template dimensions')
-                    restored.append(cv2.cvtColor(patch,cv2.COLOR_BGR2RGB))
+                    restored.append(decode_pattern(encoded))
                 except Exception as exc: self.write(f'Skipped an invalid saved pattern: {exc}')
             self.template=tuple(restored); self.refresh_patterns()
             try:
@@ -1528,11 +1569,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 # Patterns are replaced as tuples, never mutated in place.
                 # Encode again only when a pattern is added/replaced/removed.
                 if self.encoded_template_source is not self.template:
-                    patterns=[]
-                    for patch in self.template:
-                        ok,encoded=cv2.imencode('.png',cv2.cvtColor(patch,cv2.COLOR_RGB2BGR))
-                        if not ok: raise RuntimeError('Could not encode a download pattern.')
-                        patterns.append(base64.b64encode(encoded.tobytes()).decode('ascii'))
+                    patterns=[encode_pattern(patch) for patch in self.template]
                     self.encoded_template_source=self.template
                     self.encoded_patterns=patterns
                 data={'version':1,'download_directory':self.path.text(),'scroll_direction':self.direction_combo.currentData(),
@@ -1577,7 +1614,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 if dialog.exec()==W.QDialog.DialogCode.Accepted:
                     self.advanced=apply_advanced_settings({key:field.value() for key,field in fields.items()})
                     # Threshold edits must also update the preview, not just future clicks.
-                    if self.reference is not None: self.show_matches()
+                    if self.region is not None and self.image is not None: self.show_matches()
                     self.persist()
                     self.write('Advanced settings saved.')
             finally:
@@ -1633,7 +1670,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
         def update_actions(self):
             # The list can emit selection signals during initialization.
             if not hasattr(self,'start_btn'): return
-            ready = self.reference is not None and self.stage == 'preview' and not self.running
+            ready = self.region is not None and self.image is not None and self.stage == 'preview' and not self.running
             selected = 0 <= self.pattern_list.currentRow() < len(self.template)
             self.region_btn.setEnabled(self.chat is not None and not self.running)
             self.add_btn.setEnabled(ready)
@@ -1645,14 +1682,21 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 control.setEnabled(not self.running and not self.capture_pending)
             self.stop_btn.setEnabled(self.running and not self.stop_event.is_set())
 
+        def recognition_templates(self, np):
+            # Convert only when the immutable tuple of taught patterns changes.
+            if self.array_template_source is not self.template:
+                self.array_templates=tuple(rgb_array(image,np) for image in self.template)
+                self.array_template_source=self.template
+            return self.array_templates
+
         def refresh_patterns(self):
+            self.array_template_source=None; self.array_templates=()
             previous = self.pattern_list.currentRow()
             self.pattern_list.blockSignals(True)
             self.pattern_list.clear()
             for i, patch in enumerate(self.template):
-                h,w = patch.shape[:2]
-                rgb = np.ascontiguousarray(patch)
-                image = G.QImage(rgb.tobytes(),w,h,w*3,G.QImage.Format.Format_RGB888).copy()
+                w,h = patch.size
+                image = G.QImage(patch.tobytes(),w,h,w*3,G.QImage.Format.Format_RGB888).copy()
                 pixmap = G.QPixmap.fromImage(image).scaled(100,40,C.Qt.AspectRatioMode.KeepAspectRatio,C.Qt.TransformationMode.SmoothTransformation)
                 item=W.QListWidgetItem(G.QIcon(pixmap),f'Pattern {i+1}  ·  {w} × {h} px')
                 self.pattern_list.addItem(item)
@@ -1760,10 +1804,11 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 elif not (8<=w<=320 and 6<=h<=160):
                     reason='A download pattern must be 8–320 pixels wide and 6–160 pixels high (original image size).'
                 else:
-                    patch=rgb_array(state['image'].crop((x1,y1,x2,y2)), np)
-                    # MatchTemplate uses color; check spatial contrast per channel,
-                    # not a grayscale conversion which can discard color edges.
-                    contrast=float(np.max(patch.astype(np.float32).std(axis=(0,1))))
+                    from PIL import ImageStat
+                    patch=state['image'].crop((x1,y1,x2,y2)).convert('RGB')
+                    # Same population standard deviation per RGB channel,
+                    # without initializing the numerical recognition backend.
+                    contrast=max(ImageStat.Stat(patch).stddev)
                     if contrast<8:
                         reason='The selected patch has too little visual contrast to recognize safely. Include the complete arrow or DOWNLOAD text.'
                 valid=reason is None
@@ -1835,14 +1880,20 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.region=region
             x,y,w,h=region; l,t,_,_=self.capture_bounds
             self.image=self.chat.crop((x-l,y-t,x-l+w,y-t+h))
-            self.reference=rgb_array(self.image, np)
+            self.reference=None
             self.show_matches()
 
         def show_matches(self):
             self.replace_index=None
-            if self.reference is None:
+            if self.region is None or self.image is None:
                 self.update_actions(); self.persist(); return
-            self.matches=all_matches(self.reference,self.template,cv2,np)
+            if self.template:
+                cv2,np=recognition_backend()
+                if self.reference is None:
+                    self.reference=rgb_array(self.image,np)
+                self.matches=all_matches(self.reference,self.recognition_templates(np),cv2,np)
+            else:
+                self.reference=None; self.matches=[]
             self.stage='preview'
             self.detail.setText(f'Chat area selected. {len(self.matches)} download button(s) detected in the preview.' if self.template else 'Chat area selected. Click Add download button to teach the first button.')
             self.canvas.set_image(self.image,self.matches); self.update_actions(); self.persist()
@@ -1853,15 +1904,15 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
 
         def add_button(self, replace=None):
             if isinstance(replace,bool): replace=None
-            if self.reference is None: return
+            if self.region is None or self.image is None: return
             state=self.selection_dialog('pattern',replace)
             if state is None: return
             x1,y1,x2,y2=state['selection']
-            patch=rgb_array(state['image'].crop((x1,y1,x2,y2)), np)
+            patch=state['image'].crop((x1,y1,x2,y2)).convert('RGB')
             proposed=list(self.template)
             if replace is None: proposed.append(patch)
             else: proposed[replace]=patch
-            self.template=tuple(proposed); self.chat=state['chat']; self.image=state['image']; self.reference=rgb_array(self.image, np)
+            self.template=tuple(proposed); self.chat=state['chat']; self.image=state['image']; self.reference=None
             self.refresh_patterns(); self.show_matches()
 
         def remove_pattern(self):
@@ -1912,10 +1963,14 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
         def launch(self,directory,direction):
             if self.stop_event.is_set():
                 self.events.put(('done',('Automation stopped by the user.',None))); return
+            cv2,np=recognition_backend()
+            templates=self.recognition_templates(np)
+            if self.reference is None:
+                self.reference=rgb_array(self.image,np)
             def worker():
                 kind,msg='done','Finished scanning the chat.'
                 try:
-                    automate(gui,cv2,np,user32,self.hwnd,self.bounds,self.region,self.template,self.reference,directory,lambda s:self.events.put(('log',s)),direction=direction,stop_event=self.stop_event)
+                    automate(gui,cv2,np,user32,self.hwnd,self.bounds,self.region,templates,self.reference,directory,lambda s:self.events.put(('log',s)),direction=direction,stop_event=self.stop_event)
                 except (UserAbort,gui.FailSafeException,KeyboardInterrupt):
                     msg='Automation stopped by the user.'
                 except Exception as exc:
@@ -1932,7 +1987,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                                 chat=screen.crop(self.capture_bounds).convert('RGB')
                                 image=screen.crop((x,y,x+w,y+h)).convert('RGB')
                                 reference=rgb_array(image, np)
-                                preview=(chat,image,reference,all_matches(reference,self.template,cv2,np))
+                                preview=(chat,image,reference,all_matches(reference,templates,cv2,np))
                     except Exception:
                         self.events.put(('log','Could not refresh the preview automatically.'))
                     self.events.put((kind,(msg,preview)))
@@ -1985,6 +2040,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
     window=App(); window.setWindowIcon(icon); window.show()
     if smoke_test:
         from PIL import Image
+        import random
 
         app.processEvents()
         if window.windowTitle() != window_title_text() or window.windowIcon().pixmap(32, 32).isNull():
@@ -1998,20 +2054,43 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             raise RuntimeError('Main window splitter stretch policy smoke test failed.')
         memory = {'startup': windows_memory_sample()}
         native_startup = windows_loaded_modules()
+        if 'numpy' in sys.modules or 'cv2' in sys.modules:
+            raise RuntimeError('Numerical libraries were loaded before recognition was needed.')
+        # Verify previewing a selected chat without patterns stays lazy.
+        window.chat=Image.new('RGB',(320,240))
+        window.capture_bounds=(0,0,320,240)
+        window.set_region((0,0,320,240))
+        app.processEvents()
+        if 'numpy' in sys.modules or 'cv2' in sys.modules or not window.add_btn.isEnabled():
+            raise RuntimeError('Empty chat selection initialized numerical libraries or disabled pattern selection.')
+        memory['capture_without_patterns']=windows_memory_sample()
+        # Verify saved-pattern restoration and thumbnail creation are also lazy.
+        saved_pattern=Image.frombytes('RGB',(80,24),random.Random(42).randbytes(24*80*3))
+        window.template=(decode_pattern(encode_pattern(saved_pattern)),)
+        window.refresh_patterns()
+        app.processEvents()
+        if 'numpy' in sys.modules or 'cv2' in sys.modules:
+            raise RuntimeError('Pattern restoration initialized numerical libraries.')
+        memory['saved_patterns_preview']=windows_memory_sample()
+        cv2,np=recognition_backend()
+        memory['recognition_backend_loaded']=windows_memory_sample()
+        if cv2.getNumThreads()>4 or os.environ.get('OPENBLAS_NUM_THREADS')!='1':
+            raise RuntimeError('Recognition thread limits were not applied.')
         # Exercise the actual image pipeline with a representative synthetic
         # desktop-size screenshot. No Telegram account or downloads required.
-        rng = np.random.default_rng(42)
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-        pattern = rng.integers(0, 256, (24, 80, 3), dtype=np.uint8)
+        pattern = rgb_array(saved_pattern,np)
         frame[100:124, 200:280] = pattern
         window.chat = window.image = Image.fromarray(frame)
         window.reference = rgb_array(window.image, np)
-        window.template = (pattern,)
-        window.matches = all_matches(window.reference, window.template, cv2, np)
+        window.template = (saved_pattern,)
+        window.matches = all_matches(window.reference, window.recognition_templates(np), cv2, np)
         if [match[1:] for match in window.matches] != [(200, 100, 80, 24)]:
             raise RuntimeError('Frozen template recognition smoke test failed.')
         ok, encoded = cv2.imencode('.png', cv2.cvtColor(pattern, cv2.COLOR_RGB2BGR))
-        if not ok or not np.array_equal(cv2.cvtColor(cv2.imdecode(encoded, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB), pattern):
+        if (not ok or not np.array_equal(cv2.cvtColor(cv2.imdecode(encoded, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB), pattern)
+                or decode_pattern(encode_pattern(saved_pattern)).tobytes() != saved_pattern.tobytes()
+                or decode_pattern(base64.b64encode(encoded.tobytes()).decode('ascii')).tobytes() != saved_pattern.tobytes()):
             raise RuntimeError('Frozen PNG codec smoke test failed.')
         window.canvas.set_image(window.image, window.matches)
         window.refresh_patterns()
@@ -2061,7 +2140,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
         result = {'memory': memory, 'qt_modules': qt_modules,
                   'qt_platform': app.platformName(), 'native_modules_at_startup': native_startup,
                   'native_modules_after_workload': windows_loaded_modules(),
-                  'checks': ['metadata', 'icon', 'splitter layout', 'template matching', 'PNG round trip',
+                  'checks': ['metadata', 'icon', 'splitter layout', 'lazy backend', 'capture without patterns', 'saved pattern preview',
+                             'thread limits', 'template matching', 'PNG round trip',
                              'preview', '800% zoom', 'repeated dialog disposal']}
         window.close()
         return result
@@ -2088,7 +2168,9 @@ def run_smoke_test():
     with (application_directory() / SMOKE_REPORT_FILENAME).open('x', encoding='utf-8') as report:
         try:
             # Never read or overwrite a user's portable settings during a build check.
-            os.environ.setdefault('QT_QPA_PLATFORM', 'windows')
+            # Exercise the actual shipped Windows platform, not an unshipped
+            # offscreen or minimal plugin inherited from a development shell.
+            os.environ['QT_QPA_PLATFORM'] = 'windows'
             with tempfile.TemporaryDirectory(prefix='tdfd-smoke-') as directory:
                 result = run_gui(Path(directory) / SETTINGS_FILENAME, smoke_test=True)
         except Exception:
