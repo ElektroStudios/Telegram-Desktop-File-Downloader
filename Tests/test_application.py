@@ -358,6 +358,27 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(np.array_equal(result, app.rgb_array(image.convert('RGBA'), np)))
 
 
+class SplitterLayoutTests(unittest.TestCase):
+    def test_default_layout_prioritizes_controls(self):
+        self.assertEqual(app.restored_splitter_sizes({}), [600, 400])
+
+    def test_legacy_widths_follow_their_original_panels(self):
+        self.assertEqual(app.restored_splitter_sizes({'splitter_sizes': [560, 440]}), [440, 560])
+
+    def test_layout_round_trip_preserves_settings_format(self):
+        for widths in ([600, 400], [350, 900], [100, 100]):
+            with self.subTest(widths=widths):
+                stored = app.stored_splitter_sizes(widths)
+                self.assertEqual(stored, widths[::-1])
+                self.assertEqual(app.restored_splitter_sizes({'splitter_sizes': stored}), widths)
+
+    def test_invalid_widths_fall_back_to_defaults(self):
+        for sizes in (None, [], [1], [1, 2, 3], ['invalid', 400], [None, 400], [float('inf'), 400]):
+            with self.subTest(sizes=sizes):
+                self.assertEqual(app.restored_splitter_sizes({'splitter_sizes': sizes}), [600, 400])
+        self.assertEqual(app.restored_splitter_sizes({'splitter_sizes': [10, 0]}), [100, 100])
+
+
 class RegressionTests(unittest.TestCase):
     def test_settings_writer_does_not_rewrite_unchanged_data(self):
         with tempfile.TemporaryDirectory() as folder:

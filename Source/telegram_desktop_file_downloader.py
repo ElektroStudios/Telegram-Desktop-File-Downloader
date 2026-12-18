@@ -240,6 +240,24 @@ def load_settings(path=SETTINGS_PATH):
         return {}, f'Could not load settings: {exc}'
 
 
+def restored_splitter_sizes(data):
+    """Convert stored [preview, controls] widths to the new visual order."""
+    sizes = data.get('splitter_sizes')
+    if isinstance(sizes, list) and len(sizes) == 2:
+        try:
+            preview, controls = (max(100, int(value)) for value in sizes)
+            return [controls, preview]
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return [600, 400]
+
+
+def stored_splitter_sizes(sizes):
+    """Preserve the original settings format, including for older releases."""
+    controls, preview = sizes
+    return [preview, controls]
+
+
 def save_settings(data, path=SETTINGS_PATH):
     temporary=path.with_suffix(path.suffix+'.tmp')
     with temporary.open('w',encoding='utf-8') as stream:
@@ -1409,16 +1427,16 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.splitter.setHandleWidth(14)
             layout.addWidget(self.splitter,1)
             self.canvas=Preview()
-            self.splitter.addWidget(self.canvas)
-            controls=W.QWidget(); panel=W.QVBoxLayout(controls); panel.setContentsMargins(4,0,8,4); panel.setSpacing(7)
+            controls=W.QWidget(); panel=W.QVBoxLayout(controls); panel.setContentsMargins(8,0,4,4); panel.setSpacing(7)
             scroll=W.QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(W.QFrame.Shape.NoFrame); scroll.setWidget(controls)
             scroll.setMinimumWidth(100)
             scroll.setSizePolicy(W.QSizePolicy.Policy.Ignored,W.QSizePolicy.Policy.Expanding)
             scroll.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
             self.controls_scroll=scroll
+            # Controls are the primary workflow; the preview receives extra space.
             self.splitter.addWidget(scroll)
-            self.splitter.setStretchFactor(0,1); self.splitter.setStretchFactor(1,0)
-            self.splitter.setSizes([560,440])
+            self.splitter.addWidget(self.canvas)
+            self.splitter.setStretchFactor(0,0); self.splitter.setStretchFactor(1,1)
             def section(title):
                 group=W.QGroupBox(title); inner=W.QVBoxLayout(group)
                 inner.setSpacing(8); panel.addWidget(group); return inner
@@ -1497,9 +1515,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.template=tuple(restored); self.refresh_patterns()
             try:
                 if data.get('geometry'): self.restoreGeometry(C.QByteArray.fromBase64(data['geometry'].encode('ascii')))
-                sizes=data.get('splitter_sizes')
-                if isinstance(sizes,list) and len(sizes)==2: self.splitter.setSizes([max(100,int(x)) for x in sizes])
             except (TypeError,ValueError,AttributeError): pass
+            self.splitter.setSizes(restored_splitter_sizes(data))
             if self.settings_error: self.write(self.settings_error)
             elif data: self.write(f'Settings loaded. {len(self.template)} saved pattern(s). Capture Telegram to resume.')
 
@@ -1523,7 +1540,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                       'file_unlock_confirm_seconds':self.advanced['FILE_UNLOCK_CONFIRM_SECONDS'],
                       'download_delay':self.advanced['DOWNLOAD_DELAY'],
                       'log_word_wrap':self.wrap_check.isChecked(),'log_auto_scroll':self.autoscroll_check.isChecked(),
-                      'geometry':bytes(self.saveGeometry().toBase64()).decode('ascii'),'splitter_sizes':self.splitter.sizes(),
+                      'geometry':bytes(self.saveGeometry().toBase64()).decode('ascii'),
+                      'splitter_sizes':stored_splitter_sizes(self.splitter.sizes()),
                       'patterns':self.encoded_patterns,**self.last_region_settings}
                 self.settings_writer.save(data)
             except Exception as exc: self.write(f'Could not save settings: {exc}')
@@ -1971,6 +1989,13 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
         app.processEvents()
         if window.windowTitle() != window_title_text() or window.windowIcon().pixmap(32, 32).isNull():
             raise RuntimeError('Application metadata or icon smoke test failed.')
+        if (window.splitter.count() != 2 or
+                window.splitter.widget(0) is not window.controls_scroll or
+                window.splitter.widget(1) is not window.canvas):
+            raise RuntimeError('Main window splitter panel order smoke test failed.')
+        if (window.controls_scroll.sizePolicy().horizontalStretch() != 0 or
+                window.canvas.sizePolicy().horizontalStretch() != 1):
+            raise RuntimeError('Main window splitter stretch policy smoke test failed.')
         memory = {'startup': windows_memory_sample()}
         native_startup = windows_loaded_modules()
         # Exercise the actual image pipeline with a representative synthetic
@@ -2036,7 +2061,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
         result = {'memory': memory, 'qt_modules': qt_modules,
                   'qt_platform': app.platformName(), 'native_modules_at_startup': native_startup,
                   'native_modules_after_workload': windows_loaded_modules(),
-                  'checks': ['metadata', 'icon', 'template matching', 'PNG round trip',
+                  'checks': ['metadata', 'icon', 'splitter layout', 'template matching', 'PNG round trip',
                              'preview', '800% zoom', 'repeated dialog disposal']}
         window.close()
         return result

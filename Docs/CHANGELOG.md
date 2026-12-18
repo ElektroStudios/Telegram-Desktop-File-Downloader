@@ -24,4 +24,6 @@
 - Bootstrap the official uv binary automatically with SHA-256 verification and a reusable per-user cache.
 - Adjust the smoke-test private-memory ceiling using the observed Windows baseline while retaining regression checks.
 
+- Move the workflow controls to the left and the capture preview to the right, with an adjustable splitter, preview-first resizing and backward-compatible saved panel widths.
+
 This entry describes the initial version being prepared. It is not a record of a published release.
