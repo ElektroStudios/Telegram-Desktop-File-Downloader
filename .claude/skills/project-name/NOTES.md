@@ -1,2 +1,0 @@
-# Personal notes (not tracked)
-
