@@ -42,9 +42,7 @@
 
 ## 👋 Introduction
 
-**Telegram Desktop File Downloader (TDFD)** automates repetitive file downloads directly from the official Telegram Desktop client on Windows. It detects download buttons from screenshots, clicks them sequentially, monitors the download folder until each transfer finishes, and scrolls through the chat history automatically.
-
-Because it operates on your active Telegram Desktop window, it does not require Telegram API credentials, MTProto access, or reading Telegram's private cache.
+**Telegram Desktop File Downloader (TDFD)** automates batch downloads from the official Telegram Desktop client on Windows using visual button recognition and automatic chat scrolling. No Telegram API credentials or private cache access are required.
 
 ## 🖼️ Screenshots
 
@@ -59,14 +57,13 @@ https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 
 ## 🤖 Features
 
-- Visual recognition of `DOWNLOAD` links, circular download icons, and multiple user-defined button patterns.
-- Dark Qt interface with a resizable splitter, zoomable selection dialogs, and a live activity log.
-- Scroll upward (older messages) or downward (newer messages).
-- Sequential downloads tracked via native Windows directory notifications and exclusive file-handle checks.
-- Configurable matching thresholds, delays, timeouts, and scrolling behavior.
-- Configurable global emergency stop (`Ctrl+Alt+F10` by default) and manual pause/resume (`Ctrl+Alt+F9` by default), GUI stop button, and automatic pause/resume when Telegram loses or regains focus.
-- Persistent configuration for download folder, visual patterns, chat region, settings, and window geometry.
-- Standalone portable Windows x64 executable with all dependencies bundled.
+- Visual recognition of download links, icons and custom button patterns.
+- Independent scroll and download directions.
+- Sequential downloads with automatic completion checks.
+- Manual pause/resume and emergency stop via configurable global hotkeys.
+- Automatic pause when Telegram loses focus.
+- Dark interface, zoomable previews and live activity log.
+- Persistent settings and portable Windows x64 distribution.
 
 ## 📝 Requirements
 
@@ -75,25 +72,31 @@ https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 
 ## 🚀 Getting Started
 
-1. Download the latest Windows x64 ZIP from the [Releases page](https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest). Extract all files into a writable folder and run `Telegram Desktop File Downloader.exe` (keep the `_internal` folder beside it).
-2. Open the target Telegram chat and set the app's download folder to match Telegram Desktop's configured download directory. Existing transfers whose files are already in the download directory may continue.
-3. Click **Capture Telegram** and select the chat message area (excluding the top header and message input box).
-4. Click **Add download button…**, draw a rectangle around a download button, and click **Save selection**. Repeat for any additional button styles; use **Capture current view** inside the dialog if needed.
-5. Choose **Scroll direction** (older or newer messages) and **Download direction** (bottom to top or top to bottom within the visible chat area), then click **Start downloads**. Keep Telegram and TDFD side by side—do not move, resize, or switch chats while automation is running.
-6. Press **Stop automation** or the configured global stop hotkey (default: `Ctrl+Alt+F10`) to stop. Press the global pause/resume hotkey (default: `Ctrl+Alt+F9`) to toggle a manual pause. A manual pause remains active even when Telegram regains focus. Resuming requires Telegram to be in the foreground. A transfer that Telegram has already started may continue during a pause; the downloader keeps tracking it and confirms it after resuming. Automation delays and download timeouts exclude paused time.
+1. Download the latest Windows x64 ZIP from the [Releases page](https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest), extract it to a writable folder and run `Telegram Desktop File Downloader.exe`. Keep the `_internal` folder beside it.
+2. Open the target Telegram chat and select the same download directory in TDFD as in Telegram Desktop.
+3. Click **Capture Telegram**, select the message area (excluding the header and input box), then click **Use this area**.
+4. Click **Add download button…**, select a complete download link or icon and click **Save selection**. Repeat for other button styles; use **Capture current view** if needed.
+5. Choose **Scroll direction** and **Download direction**, then click **Start downloads**. Keep Telegram in the foreground and do not move, resize or switch chats during automation.
+
+### Controls
+
+| Action | Default shortcut |
+| :--- | :--- |
+| Stop automation | `Ctrl+Alt+F10` |
+| Pause / resume | `Ctrl+Alt+F9` |
+
+Both shortcuts can be changed in **Advanced settings → Hotkeys**. An active transfer may continue in Telegram while automation is paused or stopped. Manual pause requires explicit resumption; Telegram must be in the foreground to continue.
 
 ### Settings and Portability
 
-Settings and small visual templates are stored in `telegram_desktop_file_downloader.settings.json` beside the executable. Copy this file if you move the application to preserve your configuration.
-
-Use **Advanced settings** to fine-tune recognition thresholds, transfer checks, scrolling, and global hotkeys. In the **Hotkeys** tab, select each field and press the desired single key combination. The shortcuts must differ and be available in Windows. Both are registered only during automation. **Restore factory defaults (current tab)** resets only the selected tab, while **Restore factory defaults (all tabs)** resets every advanced parameter and both shortcuts. Both ask for confirmation, and changes are applied only after clicking **OK**. Saved button patterns and settings outside this dialog are unaffected.
+Use **Advanced settings** to configure recognition, delays, timeouts, scrolling and hotkeys. Settings and saved button patterns are stored in `telegram_desktop_file_downloader.settings.json` beside the executable.
 
 ## ⚠️ Limitations
 
-- **Visual automation:** Changing Telegram's theme, UI scaling, or layout may require recapturing your button patterns.
-- **Filesystem-based tracking:** Download completion is inferred from filesystem events, file-handle access, and visual checks rather than a Telegram API. Files already present before each automatic click, including active manual transfers and their subsequent renames, are excluded from its completion checks. Transfers that have not yet created a file in that folder cannot be distinguished reliably from an automated download; avoid starting additional transfers during automation.
-- **Telegram restrictions:** Telegram's own access restrictions, download limits, and file-naming rules still apply.
-- **No message-ID history:** Already-downloaded files are skipped simply because Telegram no longer displays a matching download button for them.
+- Changes to Telegram's theme, scaling or layout may require recapturing button patterns.
+- Existing transfers with files already present in the download folder may continue. Avoid starting additional manual downloads during automation, as new files cannot reliably be attributed to individual clicks.
+- Telegram's access restrictions and download limits still apply.
+- Previously downloaded files are skipped only if Telegram no longer displays their download controls; no message-ID history is maintained.
 
 ## 🛠️ Build from Source
 
@@ -105,11 +108,14 @@ Clone the repository and run the build script from the project root:
 py build.py
 ```
 
-The build script bootstraps `uv` automatically (without modifying global packages or `PATH`), compiles a reduced headless OpenCV wheel from the compatible upstream release, runs the unit tests in an isolated environment, packages the application with PyInstaller, runs a native GUI/recognition smoke test on the frozen executable, and outputs the portable ZIP archive in `dist/`.
+The script bootstraps `uv`, builds a reduced headless OpenCV wheel, runs tests, packages the application with PyInstaller and verifies the executable. The portable ZIP is created in `dist/`.
 
-The first reduced OpenCV build requires Visual Studio or Visual Studio Build Tools with **Desktop development with C++** (x64 MSVC and a Windows SDK). The builder detects the installed toolchain and obtains CMake and Python build dependencies through uv. Subsequent builds reuse the verified wheel while its version, Python interpreter and build recipe remain unchanged. `py build.py --rebuild-opencv` forces a new native build; `py build.py --official-opencv` uses the ordinary PyPI package instead, without a C++ compiler.
+The first reduced OpenCV build requires Visual Studio or Visual Studio Build Tools with **Desktop development with C++** (x64 MSVC and Windows SDK). Subsequent builds reuse the verified wheel. Build caches are stored in `%TEMP%\TelegramDesktopFileDownloader`.
 
-All build-tool caches are kept under the system temporary directory (`%TEMP%\TelegramDesktopFileDownloader`), including the bootstrapped uv executable, uv package cache, reduced OpenCV wheels, and PyInstaller cache. They can be reused between builds and removed by temporary-file cleanup; no permanent tool directory is created in AppData. Existing installations of uv on `PATH` are reused without modification.
+Optional build arguments:
+
+- `--rebuild-opencv`: rebuild the reduced OpenCV wheel.
+- `--official-opencv`: use the official PyPI wheel instead (no C++ compiler required).
 
 To run the application directly from source:
 
@@ -131,7 +137,7 @@ See [THIRD_PARTY_NOTICES.md](Docs/THIRD_PARTY_NOTICES.md) for bundled third-part
 
 ## 🔄 Change Log
 
-Explore the complete list of changes, bug fixes, and improvements across different releases by clicking [here](/Docs/CHANGELOG.md).
+See [CHANGELOG.md](/Docs/CHANGELOG.md).
 
 ------------------
 
