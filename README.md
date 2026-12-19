@@ -76,7 +76,7 @@ https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 ## 🚀 Getting Started
 
 1. Download the latest Windows x64 ZIP from the [Releases page](https://github.com/ElektroStudios/Telegram-Desktop-File-Downloader/releases/latest). Extract all files into a writable folder and run `Telegram Desktop File Downloader.exe` (keep the `_internal` folder beside it).
-2. Open the target Telegram chat and set the app's download folder to match Telegram Desktop's configured download directory. Finish or cancel any active Telegram transfers first.
+2. Open the target Telegram chat and set the app's download folder to match Telegram Desktop's configured download directory. Existing transfers whose files are already in the download directory may continue.
 3. Click **Capture Telegram** and select the chat message area (excluding the top header and message input box).
 4. Click **Add download button…**, draw a rectangle around a download button, and click **Save selection**. Repeat for any additional button styles; use **Capture current view** inside the dialog if needed.
 5. Choose the scroll direction and click **Start downloads**. Keep Telegram and TDFD side by side—do not move, resize, or switch chats while automation is running.
@@ -91,7 +91,7 @@ Use **Advanced settings** to fine-tune recognition thresholds, transfer checks, 
 ## ⚠️ Limitations
 
 - **Visual automation:** Changing Telegram's theme, UI scaling, or layout may require recapturing your button patterns.
-- **Filesystem-based tracking:** Download completion is inferred from filesystem events, file-handle access, and visual checks rather than a Telegram API. Use a dedicated download folder and avoid concurrent transfers from other processes.
+- **Filesystem-based tracking:** Download completion is inferred from filesystem events, file-handle access, and visual checks rather than a Telegram API. Files already present before each automatic click, including active manual transfers and their subsequent renames, are excluded from its completion checks. Transfers that have not yet created a file in that folder cannot be distinguished reliably from an automated download; avoid starting additional transfers during automation.
 - **Telegram restrictions:** Telegram's own access restrictions, download limits, and file-naming rules still apply.
 - **No message-ID history:** Already-downloaded files are skipped simply because Telegram no longer displays a matching download button for them.
 

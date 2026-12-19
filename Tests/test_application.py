@@ -691,24 +691,24 @@ class RegressionTests(unittest.TestCase):
 
     def test_notification_parser_rejects_overflow(self):
         with self.assertRaises(RuntimeError):
-            app.notification_paths(b"", Path("downloads"))
+            app.notification_events(b"", Path("downloads"))
 
     def test_notification_parser_handles_unicode_names(self):
         name = "Wallpaper (1) ñ.jpg"
         encoded = name.encode("utf-16-le")
         data = struct.pack("<III", 0, 1, len(encoded)) + encoded
-        self.assertEqual(app.notification_paths(data, Path("downloads")), {Path("downloads") / name})
+        self.assertEqual(app.notification_events(data, Path("downloads")), [(app.FILE_ACTION_ADDED, Path("downloads") / name)])
 
     def test_idle_polling_never_scans_the_directory(self):
         class Watcher:
             k = None
             def drain(self, check_abort):
-                return set()
+                return []
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
             (directory / "existing.jpg").write_bytes(b"old")
             index = app.DownloadDirectoryIndex(directory, Watcher(), lambda: None, lambda _: None)
-            with patch.object(app, "exclusive_file_status", return_value=(True, "available")):
+            with patch.object(app, "exclusive_file_status", side_effect=AssertionError("Existing files must not be opened")):
                 index.initialize()
             with patch.object(app.os, "scandir", side_effect=AssertionError("Unexpected rescan")), patch.object(app, "file_state", side_effect=AssertionError("Unexpected metadata lookup")):
                 for _ in range(100):
@@ -755,6 +755,218 @@ class RegressionTests(unittest.TestCase):
     def test_zoom_limits(self):
         self.assertEqual(app.clamp_preview_zoom(0), 0.5)
         self.assertEqual(app.clamp_preview_zoom(9), 8.0)
+
+
+class ConcurrentDownloadTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.events = []
+        self.watcher = MagicMock()
+        self.watcher.drain.side_effect = self.drain
+        self.index = app.DownloadDirectoryIndex(self.directory, self.watcher, lambda: None, lambda _: None)
+
+    def drain(self, check_abort):
+        check_abort()
+        events, self.events = self.events, []
+        return events
+
+    def path(self, name):
+        return self.directory / name
+
+    def record(self, action, path):
+        self.events.append((action, path))
+
+    def create(self, name, data=b'file'):
+        path = self.path(name)
+        path.write_bytes(data)
+        self.record(app.FILE_ACTION_ADDED, path)
+        return path
+
+    def rename(self, old, new):
+        old.rename(new)
+        self.record(app.FILE_ACTION_RENAMED_OLD_NAME, old)
+        self.record(app.FILE_ACTION_RENAMED_NEW_NAME, new)
+
+    def test_existing_manual_downloads_do_not_block_or_count(self):
+        manual = self.path('manual.mp4')
+        partial = self.path('manual2.part')
+        manual.write_bytes(b'old')
+        partial.write_bytes(b'partial')
+        with patch.object(app, 'exclusive_file_status', side_effect=AssertionError('Do not probe background files')):
+            with manual.open('ab') as transfer:
+                self.index.initialize()
+                self.index.begin()
+                transfer.write(b'more data')
+                transfer.flush()
+                self.record(app.FILE_ACTION_MODIFIED, manual)
+                partial.write_bytes(b'longer partial')
+                self.record(app.FILE_ACTION_MODIFIED, partial)
+                self.assertEqual(self.index.poll(), ({}, False))
+                auto = self.create('automatic.part')
+                changed, pending = self.index.poll()
+                self.assertEqual(set(changed), {auto})
+                self.assertTrue(pending)
+                self.rename(partial, self.path('manual2.mp4'))
+                final = self.path('automatic.jpg')
+                self.rename(auto, final)
+                changed, pending = self.index.poll()
+                self.assertEqual(set(changed), {final})
+                self.assertFalse(pending)
+
+    def test_automation_confirms_only_its_file_during_manual_transfers(self):
+        import itertools
+        import numpy as np
+
+        manual = self.path('manual.mp4')
+        partial = self.path('manual2.part')
+        manual.write_bytes(b'manual')
+        partial.write_bytes(b'partial')
+        automated = self.path('automatic.jpg')
+        self.watcher.__enter__.return_value = self.watcher
+        gui = MagicMock()
+        user32 = MagicMock()
+        user32.RegisterHotKey.return_value = True
+        user32.PeekMessageW.return_value = False
+        user32.GetForegroundWindow.return_value = 1
+        user32.IsIconic.return_value = False
+        stop = threading.Event()
+        confirmed = []
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        clock = itertools.count(0.0, 0.5)
+
+        def click(*args):
+            manual.write_bytes(b'manual still downloading')
+            partial.write_bytes(b'partial still downloading')
+            self.record(app.FILE_ACTION_MODIFIED, manual)
+            self.record(app.FILE_ACTION_MODIFIED, partial)
+            self.create(automated.name)
+
+        def progress(kind, value, now):
+            if kind == 'downloaded':
+                confirmed.append(value)
+                stop.set()
+
+        def exclusive(path, kernel32):
+            self.assertEqual(path, automated)
+            return True, 'exclusive open succeeded'
+
+        gui.click.side_effect = click
+        with patch.object(app, 'WindowsDirectoryWatcher', return_value=self.watcher), \
+                patch.object(app, 'window_bounds', return_value=(0, 0, 100, 100)), \
+                patch.object(app, 'pointer_parking_position', return_value=(95, 95)), \
+                patch.object(app, 'rgb_array', return_value=frame), \
+                patch.object(app, 'live_preview_matches', return_value=(1, 1, 1)), \
+                patch.object(app, 'all_matches', return_value=[(1.0, 10, 10, 8, 8)]), \
+                patch.object(app, 'target_similarity', side_effect=lambda *args: 0.0 if gui.click.called else 1.0), \
+                patch.object(app, 'exclusive_file_status', side_effect=exclusive), \
+                patch.object(app.time, 'monotonic', side_effect=lambda: next(clock)), \
+                patch.object(app.time, 'sleep'):
+            with self.assertRaises(app.UserAbort):
+                app.automate(gui, None, np, user32, 1, (0, 0, 100, 100),
+                             (0, 0, 100, 100), (), None, self.directory, lambda _: None,
+                             stop_event=stop, on_progress=progress)
+        self.assertEqual(confirmed, [1])
+        gui.click.assert_called_once()
+        self.assertTrue(partial.is_file())
+        user32.UnregisterHotKey.assert_called_once_with(None, 1)
+
+
+    def test_background_rename_split_across_click_boundary(self):
+        old = self.path('manual.part')
+        old.write_bytes(b'manual transfer')
+        self.index.initialize()
+        new = self.path('manual.mp4')
+        old.rename(new)
+        self.record(app.FILE_ACTION_RENAMED_OLD_NAME, old)
+        self.index.begin()
+        self.record(app.FILE_ACTION_RENAMED_NEW_NAME, new)
+        auto = self.create('automatic.jpg')
+        changed, pending = self.index.poll()
+        self.assertEqual(set(changed), {auto})
+        self.assertFalse(pending)
+
+    def test_automatic_rename_split_across_polls(self):
+        self.index.begin()
+        partial = self.create('automatic.part')
+        self.assertTrue(self.index.poll()[1])
+        final = self.path('automatic.jpg')
+        partial.rename(final)
+        self.record(app.FILE_ACTION_RENAMED_OLD_NAME, partial)
+        self.assertEqual(self.index.poll(), ({}, True))
+        self.record(app.FILE_ACTION_RENAMED_NEW_NAME, final)
+        changed, pending = self.index.poll()
+        self.assertEqual(set(changed), {final})
+        self.assertFalse(pending)
+
+    def test_preclick_file_and_previous_automatic_file_are_background(self):
+        self.index.initialize()
+        manual = self.create('manual.mp4')
+        self.index.begin()
+        manual.write_bytes(b'manual growth')
+        self.record(app.FILE_ACTION_MODIFIED, manual)
+        first = self.create('automatic1.jpg')
+        self.assertEqual(set(self.index.poll()[0]), {first})
+        self.index.begin()
+        first.write_bytes(b'changed after completion')
+        self.record(app.FILE_ACTION_MODIFIED, first)
+        second = self.create('automatic2.jpg')
+        self.assertEqual(set(self.index.poll()[0]), {second})
+
+    def test_removed_name_can_be_used_by_new_download(self):
+        existing = self.path('reused.jpg')
+        existing.write_bytes(b'old')
+        self.index.begin()
+        existing.unlink()
+        self.record(app.FILE_ACTION_REMOVED, existing)
+        self.create(existing.name)
+        self.assertEqual(set(self.index.poll()[0]), {existing})
+
+    def test_unmatched_new_rename_and_unknown_modification_are_not_candidates(self):
+        self.index.begin()
+        manual = self.path('manual.mp4')
+        manual.write_bytes(b'manual')
+        self.record(app.FILE_ACTION_RENAMED_NEW_NAME, manual)
+        other = self.path('other.mp4')
+        other.write_bytes(b'other')
+        self.record(app.FILE_ACTION_MODIFIED, other)
+        self.assertEqual(self.index.poll(), ({}, False))
+
+    def test_parser_preserves_order_and_repeated_path_events(self):
+        records = [(app.FILE_ACTION_ADDED, 'automatic.part'),
+                   (app.FILE_ACTION_MODIFIED, 'automatic.part'),
+                   (app.FILE_ACTION_RENAMED_OLD_NAME, 'automatic.part'),
+                   (app.FILE_ACTION_RENAMED_NEW_NAME, 'automatic.jpg')]
+        buffer = bytearray()
+        for number, (action, name) in enumerate(records):
+            encoded = name.encode('utf-16-le')
+            size = 12 + len(encoded)
+            offset = (size + 3) & ~3 if number < len(records) - 1 else 0
+            buffer += struct.pack('<III', offset, action, len(encoded)) + encoded
+            if offset:
+                buffer += b'\0' * (offset - size)
+        self.assertEqual(app.notification_events(bytes(buffer), self.directory),
+                         [(action, self.path(name)) for action, name in records])
+
+    def test_two_new_files_remain_distinct_candidates(self):
+        self.index.begin()
+        first = self.create('automatic.jpg')
+        second = self.create('unidentified.jpg')
+        self.assertEqual(set(self.index.poll()[0]), {first, second})
+
+    def test_old_rename_does_not_get_attributed_to_new_automatic_file(self):
+        self.index.begin()
+        manual = self.path('existing.part')
+        # An unobserved background file must not become a candidate on rename.
+        manual.write_bytes(b'manual')
+        self.record(app.FILE_ACTION_MODIFIED, manual)
+        auto = self.create('automatic.part')
+        self.index.poll()
+        self.record(app.FILE_ACTION_RENAMED_OLD_NAME, manual)
+        self.record(app.FILE_ACTION_RENAMED_OLD_NAME, auto)
+        with self.assertRaisesRegex(RuntimeError, 'Overlapping rename'):
+            self.index.poll()
 
 
 class AutomationShutdownTests(unittest.TestCase):
@@ -919,9 +1131,38 @@ class WindowsIntegrationTests(unittest.TestCase):
                 seen = set()
                 deadline = time.monotonic() + 5.0
                 while target not in seen and time.monotonic() < deadline:
-                    seen.update(watcher.drain(lambda: None))
+                    seen.update(path for _, path in watcher.drain(lambda: None))
                     time.sleep(0.05)
                 self.assertIn(target, seen)
+
+    def test_native_existing_downloads_and_renames_do_not_block_new_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            manual = directory / 'manual.mp4'
+            partial = directory / 'manual2.part'
+            partial.write_bytes(b'partial')
+            with manual.open('wb') as transfer:
+                transfer.write(b'manual')
+                transfer.flush()
+                with app.WindowsDirectoryWatcher(directory) as watcher:
+                    index = app.DownloadDirectoryIndex(directory, watcher, lambda: None, lambda _: None)
+                    index.begin()
+                    transfer.write(b'growth')
+                    transfer.flush()
+                    partial.rename(directory / 'manual2.mp4')
+                    automatic = directory / 'automatic.jpg'
+                    automatic.write_bytes(b'automatic')
+                    deadline = time.monotonic() + 5.0
+                    while True:
+                        changed, pending = index.poll()
+                        self.assertTrue(set(changed).issubset({automatic}))
+                        self.assertFalse(pending)
+                        if automatic in changed or time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.05)
+                    self.assertIn(automatic, changed)
+                    self.assertTrue(app.exclusive_file_status(automatic)[0])
+                    self.assertFalse(app.exclusive_file_status(manual)[0])
 
 
 if __name__ == "__main__":

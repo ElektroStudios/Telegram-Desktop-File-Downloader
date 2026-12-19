@@ -62,7 +62,7 @@ DOWNLOAD_MAX_TIMEOUT = 0
 # Continuous time for which the candidate must be unchanged AND exclusively
 # openable (no conflicting read/write/delete handle) AND the original download
 # control must no longer be present. This is a guard interval, not a transfer
-# inactivity timeout. Any lock, temporary file, or change resets the interval.
+# inactivity timeout. Any candidate lock, temporary file, or change resets the interval.
 FILE_UNLOCK_CONFIRM_SECONDS = 2.0
 # Periodic status report while waiting, including stalled or locked transfers.
 WAIT_STATUS_INTERVAL = 30.0
@@ -123,7 +123,7 @@ ADVANCED_GROUPS = (
         ('MAX_TARGET_CHANGES', 'Maximum consecutive moved targets', 'Stop safely after this many consecutive controls move or change before a click.', 1, 100, 0, 1, ''),
     )),
     ('Download completion', (
-        ('FILE_UNLOCK_CONFIRM_SECONDS', 'Confirm the file is no longer in use', 'Required continuous observed interval during which the file is unchanged, exclusively openable, no temporary file exists and the original download control is absent. This is not a download inactivity timeout.', .5, 120, 2, .25, ' s'),
+        ('FILE_UNLOCK_CONFIRM_SECONDS', 'Confirm the file is no longer in use', 'Required continuous observed interval during which the file is unchanged, exclusively openable, no temporary file belonging to the current click exists and the original download control is absent. This is not a download inactivity timeout.', .5, 120, 2, .25, ' s'),
         ('DOWNLOAD_DELAY', 'Pause before starting the next download', 'Extra delay after the current file passes the completion checks. Does not include transfer time or the confirmation interval.', 0, 120, 2, .05, ' s'),
         ('FILE_POLL_INTERVAL', 'Check affected files every', 'Interval between metadata and handle checks for files reported by Windows. The whole directory is not rescanned.', .05, 60, 2, .05, ' s'),
         ('WAIT_STATUS_INTERVAL', 'Report download waiting status every', 'How often to append a progress/waiting message to the Activity log while a download is pending.', 1, 3600, 1, 5, ' s'),
@@ -325,11 +325,18 @@ def reusable_region(old_box, old_region, new_box):
     return (nl+x-l, nt+y-t, w, h)
 
 
-def notification_paths(data, directory):
-    """Decode FILE_NOTIFY_INFORMATION records; reject incomplete notifications."""
+FILE_ACTION_ADDED = 1
+FILE_ACTION_REMOVED = 2
+FILE_ACTION_MODIFIED = 3
+FILE_ACTION_RENAMED_OLD_NAME = 4
+FILE_ACTION_RENAMED_NEW_NAME = 5
+
+
+def notification_events(data, directory):
+    """Decode ordered FILE_NOTIFY_INFORMATION records, preserving rename pairs."""
     if not data:
         raise RuntimeError('Directory notification buffer overflowed. Automation stopped; restart to check existing downloads.')
-    paths = set()
+    events = []
     offset = 0
     while True:
         if offset + 12 > len(data):
@@ -341,9 +348,9 @@ def notification_paths(data, directory):
         name = data[offset+12:end].decode('utf-16-le', errors='surrogatepass')
         if name in ('.', '..') or any(c in name for c in ('/', '\\', ':', '\x00')):
             raise RuntimeError('Unexpected directory notification path. Automation stopped.')
-        paths.add(directory / name)
+        events.append((action, directory / name))
         if not following:
-            return paths
+            return events
         if following % 4 or following < 12 + name_size or offset + following >= len(data):
             raise RuntimeError('Invalid directory notification offset. Automation stopped.')
         offset += following
@@ -414,7 +421,7 @@ class WindowsDirectoryWatcher:
         self.pending = True
 
     def drain(self, check_abort):
-        paths = set()
+        events = []
         # Avoid an unbounded drain in a busy folder. A constantly busy folder
         # is unsafe for attribution to a single Telegram click anyway.
         for _ in range(256):
@@ -423,7 +430,7 @@ class WindowsDirectoryWatcher:
             if not self.k.GetOverlappedResult(self.handle, ctypes.byref(self.ov), ctypes.byref(count), False):
                 error = ctypes.get_last_error()
                 if error == 996:  # ERROR_IO_INCOMPLETE
-                    return paths
+                    return events
                 self.pending = False
                 raise ctypes.WinError(error)
             self.pending = False
@@ -432,7 +439,7 @@ class WindowsDirectoryWatcher:
                 raise RuntimeError('Invalid directory notification size. Automation stopped.')
             data = ctypes.string_at(self.buffer, count.value)
             self._arm()  # rearm before decoding
-            paths.update(notification_paths(data, self.directory))
+            events.extend(notification_events(data, self.directory))
         raise RuntimeError('Download directory is continuously busy. Automation stopped to avoid ambiguous downloads.')
 
     def __exit__(self, *_):
@@ -464,121 +471,99 @@ def file_state(path):
 
 
 class DownloadDirectoryIndex:
-    """One initial scan, then update only paths reported by the OS.
+    """Index existing names once, then track only new files for each click.
 
-    Keep an O(N) index of metadata from the initial scan, but never copy or
-    traverse it per click or per poll. The per-click baseline is sparse.
-    Live candidates are polled; deleted names are dormant until another event.
+    Existing downloads may keep writing or rename their files without becoming
+    candidates. Keep the notification order so a rename inherits the origin of
+    its old name, even if its two records arrive in different drains. The
+    baseline is the persistent index, not an O(N) copy made before each click.
     """
     def __init__(self, directory, watcher, check_abort, emit):
         self.directory, self.watcher = directory, watcher
         self.check_abort, self.emit = check_abort, emit
-        self.kernel32 = getattr(watcher, 'k', None)
-        self.index = {}
-        self.temporary = set()
-        self.baseline = {}
-        # Paths which still exist or have received a new notification. Deleted
-        # temporary files remain in the sparse baseline for attribution, but
-        # do not require repeated failed metadata lookups after a rename.
+        self.index = set()
         self.poll_paths = set()
-        self.seen_paths = set()
+        # None: no rename awaiting its new name; True/False: candidate/background.
+        self.pending_rename = None
         self.initialized = False
-
-    def _update(self, path, state):
-        if state is None:
-            self.index.pop(path, None)
-            self.temporary.discard(path)
-        else:
-            self.index[path] = state
-            if is_temporary(path):
-                self.temporary.add(path)
-
-    def _check_idle(self, path):
-        if path not in self.index:
-            return
-        if is_temporary(path):
-            raise RuntimeError(f'An incomplete file exists: {path.name}. Finish or cancel existing downloads before starting.')
-        available, reason = exclusive_file_status(path, self.kernel32)
-        if not available:
-            raise RuntimeError(f'Existing file is not exclusively accessible: {path.name} ({reason}). Finish existing downloads or close applications using it before starting.')
 
     def initialize(self):
         if self.initialized:
             return
-        self.emit('Checking existing download files once; subsequent checks are event-driven.')
+        self.emit('Indexing existing download files once; subsequent checks are event-driven.')
         count = 0
-        # On Windows, DirEntry.stat(follow_symlinks=False) uses metadata from
-        # the directory enumeration for ordinary files. Do not call Path.stat
-        # or Path.is_file on each of the existing entries as well.
         next_drain = time.monotonic() + 1.0
         with os.scandir(self.directory) as entries:
             for number, entry in enumerate(entries):
                 if number % 128 == 0:
                     self.check_abort()
                     if time.monotonic() >= next_drain:
-                        self._idle_events()
+                        self._consume_events(track_new=False)
                         next_drain = time.monotonic() + 1.0
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
                 except FileNotFoundError:
                     continue
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                path = Path(entry.path)
-                self._update(path, (info.st_size, info.st_mtime_ns))
-                self._check_idle(path)
+                self.index.add(Path(entry.path))
                 count += 1
                 if count % 10000 == 0:
-                    self.emit(f'Initial safety check: {count:,} files checked.')
-                    # Notification draining is time-based above, including
-                    # directories that do not contribute to the file count.
-        self._idle_events()
+                    self.emit(f'Initial index: {count:,} files recorded.')
+        self._consume_events(track_new=False)
         self.initialized = True
-        self.emit(f'Initial safety check complete: {count:,} files. Monitoring directory changes through Windows notifications.')
+        self.emit(f'Initial index complete: {count:,} files. Existing transfers may continue; monitoring new files through Windows notifications.')
 
-    def _idle_events(self):
-        for path in self.watcher.drain(self.check_abort):
+    def _consume_events(self, *, track_new):
+        for action, path in self.watcher.drain(self.check_abort):
             self.check_abort()
-            self._update(path, file_state(path))
-            self._check_idle(path)
+            if action == FILE_ACTION_RENAMED_OLD_NAME:
+                candidate = path in self.poll_paths
+                if self.pending_rename is not None and (self.pending_rename or candidate):
+                    raise RuntimeError('Overlapping rename notifications prevent reliable download attribution.')
+                self.pending_rename = candidate
+                self.poll_paths.discard(path)
+                self.index.discard(path)
+            elif action == FILE_ACTION_RENAMED_NEW_NAME:
+                candidate = self.pending_rename is True
+                self.pending_rename = None
+                self.index.add(path)
+                self.poll_paths.discard(path)
+                if track_new and candidate:
+                    self.poll_paths.add(path)
+            elif action == FILE_ACTION_REMOVED:
+                self.index.discard(path)
+                self.poll_paths.discard(path)
+            else:
+                # A modification alone is not evidence that a transfer was
+                # started by our click. Never promote an existing file, even
+                # if it is still growing or was locked during the initial scan.
+                if track_new and action == FILE_ACTION_ADDED and path not in self.index:
+                    self.poll_paths.add(path)
+                self.index.add(path)
 
     def begin(self):
         self.initialize()
-        self._idle_events()
-        if self.temporary:
-            raise RuntimeError('An incomplete file exists. Finish or cancel existing downloads before starting.')
-        self.baseline.clear()
+        # Everything observed before this click belongs to the background,
+        # including a rename whose new name has not arrived yet.
         self.poll_paths.clear()
-        self.seen_paths.clear()
+        if self.pending_rename is not None:
+            self.pending_rename = False
+        self._consume_events(track_new=False)
 
     def poll(self):
-        for path in self.watcher.drain(self.check_abort):
-            if path not in self.baseline:
-                self.baseline[path] = self.index.get(path)
-            self.poll_paths.add(path)
+        self._consume_events(track_new=True)
         changed = {}
-        # Poll only live/notified paths touched since the current click. A
-        # deleted/renamed-away file is not probed again until Windows reports
-        # another change to that name. Keep its original baseline meanwhile.
-        # Live candidates still get fresh metadata even without notifications.
-        missing = []
+        temporary_active = self.pending_rename is True
+        # Only candidates created during this click need metadata or handle
+        # checks. Existing manual transfers cannot delay their confirmation.
         for path in self.poll_paths:
             self.check_abort()
-            # A newly notified path may not be observable yet. Keep polling
-            # it until it has actually existed; only park known vanished names.
-            if path in self.index:
-                self.seen_paths.add(path)
             state = file_state(path)
-            self._update(path, state)
-            if state is None:
-                if path in self.seen_paths:
-                    missing.append(path)
-            else:
-                self.seen_paths.add(path)
-                if state != self.baseline[path]:
-                    changed[path] = state
-        self.poll_paths.difference_update(missing)
-        return changed, bool(self.temporary)
+            if state is not None:
+                changed[path] = state
+                if is_temporary(path):
+                    temporary_active = True
+        return changed, temporary_active
 
 
 def find_button(frame, templates, cv2):
@@ -736,7 +721,7 @@ def exclusive_file_status(path, kernel32=None):
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         kernel32.CloseHandle.restype = wintypes.BOOL
     # WindowsDirectoryWatcher already binds these Win32 signatures once. Reuse
-    # them instead of rebuilding ctypes signatures for every existing file.
+    # them instead of rebuilding ctypes signatures for each candidate probe.
     create = kernel32.CreateFileW
     close = kernel32.CloseHandle
     # GENERIC_READ, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
@@ -945,9 +930,9 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 candidates = {p: state for p,state in changed.items() if is_final_file(p,state)}
                 # Multiple changed files cannot be attributed reliably to one click.
                 if len(candidates) > 1:
-                    raise RuntimeError('Multiple files changed after one click. Stop other downloads before continuing.')
+                    raise RuntimeError('Multiple new files appeared after one click. The automated download cannot be identified reliably.')
                 for path, state in candidates.items():
-                    # While a temporary file exists, completion is impossible.
+                    # While a temporary file for this click exists, completion is impossible.
                     # Do not open the final candidate just to discard the result.
                     if temporary_active:
                         available, status = False, 'waiting for temporary files'
@@ -1014,7 +999,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 # Process visible files from top to bottom, then left to right.
                 confidence, left, top, w, h = buttons[0]
                 x, y = left + w//2, top + h//2
-                # The initial O(N) safety check runs only once, not per click.
+                # The initial O(N) index runs only once, not per click.
                 download_index.initialize()
                 wait(CLICK_DELAY)
                 # Verify BEFORE hovering, because hovering can underline or recolor DOWNLOAD.
@@ -2094,7 +2079,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             if not self.path.text().strip() or not directory.is_absolute() or not directory.is_dir():
                 W.QMessageBox.critical(self,'Directory','Select an existing Telegram download directory.'); return
             direction=self.direction_combo.currentData()
-            answer=W.QMessageBox.question(self,'Confirm start',f'The program will locate the saved download patterns in the live Telegram window, click matching controls and scroll toward {direction} messages. The current view may differ from the preview.\n\nDirectory: {directory}\n\nGlobal stop: {ABORT_HOTKEY_LABEL}\n\nDo not change chats or move Telegram. Before clicking Yes, ensure Telegram’s Downloads list has no active or queued transfers. Do not start other downloads during automation. Keep both windows side by side to see the Activity log. Telegram must be in the foreground for automatic clicks; you can return here to pause or stop automation.')
+            answer=W.QMessageBox.question(self,'Confirm start',f'The program will locate the saved download patterns in the live Telegram window, click matching controls and scroll toward {direction} messages. The current view may differ from the preview.\n\nDirectory: {directory}\n\nGlobal stop: {ABORT_HOTKEY_LABEL}\n\nDo not change chats or move Telegram. Existing transfers with files already present in the download directory may continue. Avoid starting additional manual downloads during automation: files first appearing after an automatic click cannot be distinguished reliably. Keep both windows side by side to see the Activity log. Telegram must be in the foreground for automatic clicks; you can return here to pause or stop automation.')
             if answer!=W.QMessageBox.StandardButton.Yes: return
             self.persist()
             self.stop_event.clear()
