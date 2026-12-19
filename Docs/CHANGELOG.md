@@ -4,6 +4,7 @@
 
 #### ✨ Improvements:
 
+ - Added separate, confirmation-protected factory reset buttons for the current Advanced settings tab or all tabs. Changes are applied only after clicking OK.
  - Added configurable global stop and pause/resume hotkeys in Advanced settings, with persistent configuration, conflict validation and factory defaults.
  - Added manual pause/resume without changing Telegram's focus; the interface displays both shortcuts and the current pause state. Pending transfers remain tracked, and automation delays and download timeouts exclude paused time.
 

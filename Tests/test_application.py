@@ -1537,14 +1537,17 @@ class KeyboardNavigationTests(unittest.TestCase):
                     qtapp.processEvents()
                     fields = {field.toolTip(): field for field in tabs.widget(i).findChildren(W.QAbstractSpinBox)}
                     expected = [tabs.tabBar(), *(fields[key] for key, *_ in definitions),
-                                buttons['Restore factory defaults'], buttons['OK'], buttons['Cancel']]
+                                buttons['Restore factory defaults (current tab)'],
+                                buttons['Restore factory defaults (all tabs)'], buttons['OK'], buttons['Cancel']]
                     check_tab_order(expected)
+                    check_tab_order(expected, reverse=True)
                 tabs.setCurrentIndex(len(app.ADVANCED_GROUPS))
                 qtapp.processEvents()
                 hotkeys = tabs.currentWidget().findChildren(W.QKeySequenceEdit)
                 self.assertEqual(len(hotkeys), 2)
                 self.assertTrue(all(field.maximumSequenceLength() == 1 for field in hotkeys))
-                expected = [tabs.tabBar(), *hotkeys, buttons['Restore factory defaults'], buttons['OK'], buttons['Cancel']]
+                expected = [tabs.tabBar(), *hotkeys, buttons['Restore factory defaults (current tab)'],
+                            buttons['Restore factory defaults (all tabs)'], buttons['OK'], buttons['Cancel']]
                 check_tab_order(expected)
                 check_tab_order(expected, reverse=True)
                 hotkeys[0].setKeySequence(G.QKeySequence('Ctrl+Shift+F8'))
@@ -1597,21 +1600,109 @@ class KeyboardNavigationTests(unittest.TestCase):
             restored.timer.stop()
             restored.settings_timer.stop()
 
-            def reset_advanced(dialog):
+            def exercise_factory_reset(dialog, *, accept):
                 tabs = dialog.findChild(W.QTabWidget)
-                fields = tabs.widget(len(app.ADVANCED_GROUPS)).findChildren(W.QKeySequenceEdit)
-                reset = next(b for b in dialog.findChildren(W.QPushButton) if b.text() == 'Restore &factory defaults')
-                reset.click()
-                self.assertEqual([field.keySequence().toString(G.QKeySequence.SequenceFormat.PortableText)
-                                  for field in fields], list(app.DEFAULT_HOTKEYS.values()))
-                dialog.findChild(W.QDialogButtonBox).button(W.QDialogButtonBox.StandardButton.Ok).click()
+                hotkey_index = len(app.ADVANCED_GROUPS)
+                fields = {field.toolTip(): field for field in dialog.findChildren(W.QAbstractSpinBox)}
+                hotkeys = tabs.widget(hotkey_index).findChildren(W.QKeySequenceEdit)
+                buttons = {b.text().replace('&', ''): b for b in dialog.findChildren(W.QPushButton)}
+                reset_tab = buttons['Restore factory defaults (current tab)']
+                reset_all = buttons['Restore factory defaults (all tabs)']
+                answer = W.QMessageBox.StandardButton
+                saved_before = settings.read_bytes()
+                advanced_before = dict(window.advanced)
+                patterns_before = window.template
+
+                edited = {key: (field.minimum() if field.minimum() != app.ADVANCED_DEFAULTS[key]
+                                else field.maximum()) for key, field in fields.items()}
+
+                def values():
+                    return {key: field.value() for key, field in fields.items()}
+
+                def shortcuts():
+                    return {action: field.keySequence().toString(G.QKeySequence.SequenceFormat.PortableText)
+                            for action, field in zip(custom, hotkeys)}
+
+                def make_edits():
+                    for key, field in fields.items():
+                        field.setValue(edited[key])
+                    for action, field in zip(custom, hotkeys):
+                        field.setKeySequence(G.QKeySequence(custom[action]))
+
+                def click_reset(button, response, scope):
+                    with patch.object(W.QMessageBox, 'question', return_value=response) as question:
+                        button.click()
+                    question.assert_called_once_with(
+                        dialog, 'Confirm restore factory defaults',
+                        f'Restore factory defaults for {scope}?\n\n'
+                        'Changes will only be applied when you click OK.',
+                        answer.Yes | answer.No, answer.No)
+                    self.assertNotEqual(dialog.result(), W.QDialog.DialogCode.Accepted)
+                    self.assertEqual(window.advanced, advanced_before)
+                    self.assertEqual(window.hotkeys, custom)
+                    self.assertEqual(window.template, patterns_before)
+                    self.assertEqual(settings.read_bytes(), saved_before)
+
+                for i, (title, definitions) in enumerate(app.ADVANCED_GROUPS):
+                    tabs.setCurrentIndex(i)
+                    make_edits()
+                    scope = f'the "{title}" tab'
+                    click_reset(reset_tab, answer.No, scope)
+                    self.assertEqual(values(), edited)
+                    self.assertEqual(shortcuts(), custom)
+                    click_reset(reset_tab, answer.Yes, scope)
+                    expected = dict(edited)
+                    expected.update({key: app.ADVANCED_DEFAULTS[key] for key, *_ in definitions})
+                    self.assertEqual(values(), expected)
+                    self.assertEqual(shortcuts(), custom)
+
+                tabs.setCurrentIndex(hotkey_index)
+                make_edits()
+                click_reset(reset_tab, answer.No, 'the "Hotkeys" tab')
+                self.assertEqual(values(), edited)
+                self.assertEqual(shortcuts(), custom)
+                click_reset(reset_tab, answer.Yes, 'the "Hotkeys" tab')
+                self.assertEqual(values(), edited)
+                self.assertEqual(shortcuts(), app.DEFAULT_HOTKEYS)
+
+                # The global reset must work even when a numerical tab is active.
+                tabs.setCurrentIndex(0)
+                make_edits()
+                click_reset(reset_all, answer.No, 'all tabs')
+                self.assertEqual(values(), edited)
+                self.assertEqual(shortcuts(), custom)
+                click_reset(reset_all, answer.Yes, 'all tabs')
+                self.assertEqual(values(), app.ADVANCED_DEFAULTS)
+                self.assertEqual(shortcuts(), app.DEFAULT_HOTKEYS)
+                buttons['OK' if accept else 'Cancel'].click()
+                self.assertEqual(dialog.result(), W.QDialog.DialogCode.Accepted if accept
+                                 else W.QDialog.DialogCode.Rejected)
                 return dialog.result()
-            with patch.object(W.QDialog, 'exec', new=reset_advanced), \
+
+            saved_before = settings.read_bytes()
+            advanced_before = dict(window.advanced)
+            with patch.object(W.QDialog, 'exec', new=lambda dialog: exercise_factory_reset(dialog, accept=False)), \
+                    patch.object(window, 'show_matches'):
+                window.settings_dialog()
+            C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
+            self.assertEqual(window.hotkeys, custom)
+            self.assertEqual(window.advanced, advanced_before)
+            self.assertEqual(settings.read_bytes(), saved_before)
+
+            # Apply confirmed defaults only after OK, including persisted values.
+            patterns_before = window.template
+            with patch.object(W.QDialog, 'exec', new=lambda dialog: exercise_factory_reset(dialog, accept=True)), \
                     patch.object(window, 'show_matches'):
                 window.settings_dialog()
             C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
             self.assertEqual(window.hotkeys, app.DEFAULT_HOTKEYS)
-            self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['hotkeys'], app.DEFAULT_HOTKEYS)
+            self.assertEqual(window.advanced, app.ADVANCED_DEFAULTS)
+            self.assertEqual(window.template, patterns_before)
+            saved = json.loads(settings.read_text(encoding='utf-8'))
+            self.assertEqual(saved['hotkeys'], app.DEFAULT_HOTKEYS)
+            self.assertEqual(saved['advanced_settings'], app.ADVANCED_DEFAULTS)
+            self.assertEqual(saved['download_direction'], 'up')
+            self.assertEqual(saved['scroll_direction'], 'newer')
             window.close()
             return 0
 

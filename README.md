@@ -86,7 +86,7 @@ https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 
 Settings and small visual templates are stored in `telegram_desktop_file_downloader.settings.json` beside the executable. Copy this file if you move the application to preserve your configuration.
 
-Use **Advanced settings** to fine-tune recognition thresholds, transfer checks, scrolling, and global hotkeys. In the **Hotkeys** tab, select each field and press the desired single key combination. The shortcuts must differ and be available in Windows. Both are registered only during automation. **Restore factory defaults** resets advanced parameters and both shortcuts without removing your saved button patterns.
+Use **Advanced settings** to fine-tune recognition thresholds, transfer checks, scrolling, and global hotkeys. In the **Hotkeys** tab, select each field and press the desired single key combination. The shortcuts must differ and be available in Windows. Both are registered only during automation. **Restore factory defaults (current tab)** resets only the selected tab, while **Restore factory defaults (all tabs)** resets every advanced parameter and both shortcuts. Both ask for confirmation, and changes are applied only after clicking **OK**. Saved button patterns and settings outside this dialog are unaffected.
 
 ## ⚠️ Limitations
 

@@ -1935,13 +1935,38 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 hotkey_form.addRow(label,field); hotkey_fields[action]=field
             hotkey_layout.addStretch(1); tabs.addTab(hotkey_tab,'Hot&keys')
             buttons=W.QDialogButtonBox(W.QDialogButtonBox.StandardButton.Ok|W.QDialogButtonBox.StandardButton.Cancel)
-            reset=buttons.addButton('Restore &factory defaults',W.QDialogButtonBox.ButtonRole.ResetRole)
+            reset_row=W.QHBoxLayout(); layout.addLayout(reset_row)
+            reset_tab=W.QPushButton('Restore factory defaults (current &tab)')
+            reset_all=W.QPushButton('Restore factory defaults (&all tabs)')
+            for button in (reset_tab, reset_all):
+                button.setAutoDefault(False)
+                reset_row.addWidget(button)
+            reset_row.addStretch(1)
             ok=buttons.button(W.QDialogButtonBox.StandardButton.Ok); ok.setText('&OK')
             cancel=buttons.button(W.QDialogButtonBox.StandardButton.Cancel); cancel.setText('&Cancel')
-            def restore_defaults():
-                for key,field in fields.items(): field.setValue(ADVANCED_DEFAULTS[key])
-                for action,field in hotkey_fields.items():
-                    field.setKeySequence(G.QKeySequence.fromString(DEFAULT_HOTKEYS[action], G.QKeySequence.SequenceFormat.PortableText))
+
+            def restore_defaults(*, all_tabs):
+                current=tabs.currentIndex()
+                if all_tabs:
+                    scope='all tabs'
+                else:
+                    title='Hotkeys' if tabs.currentWidget() is hotkey_tab else ADVANCED_GROUPS[current][0]
+                    scope=f'the "{title}" tab'
+                answer=W.QMessageBox.question(
+                    dialog, 'Confirm restore factory defaults',
+                    f'Restore factory defaults for {scope}?\n\n'
+                    'Changes will only be applied when you click OK.',
+                    W.QMessageBox.StandardButton.Yes | W.QMessageBox.StandardButton.No,
+                    W.QMessageBox.StandardButton.No)
+                if answer != W.QMessageBox.StandardButton.Yes:
+                    return
+                for index, (_, definitions) in enumerate(ADVANCED_GROUPS):
+                    if all_tabs or index == current:
+                        for key, *_ in definitions:
+                            fields[key].setValue(ADVANCED_DEFAULTS[key])
+                if all_tabs or current == tabs.indexOf(hotkey_tab):
+                    for action,field in hotkey_fields.items():
+                        field.setKeySequence(G.QKeySequence.fromString(DEFAULT_HOTKEYS[action], G.QKeySequence.SequenceFormat.PortableText))
 
             def edited_hotkeys():
                 return {action: field.keySequence().toString(G.QKeySequence.SequenceFormat.PortableText)
@@ -1962,9 +1987,10 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     return
                 dialog.accept()
 
-            reset.clicked.connect(restore_defaults)
+            reset_tab.clicked.connect(lambda: restore_defaults(all_tabs=False))
+            reset_all.clicked.connect(lambda: restore_defaults(all_tabs=True))
             buttons.accepted.connect(accept_settings); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
-            set_tab_order(tabs.tabBar(), *fields.values(), *hotkey_fields.values(), reset, ok, cancel)
+            set_tab_order(tabs.tabBar(), *fields.values(), *hotkey_fields.values(), reset_tab, reset_all, ok, cancel)
             tabs.tabBar().setFocus()
             try:
                 if dialog.exec()==W.QDialog.DialogCode.Accepted:
