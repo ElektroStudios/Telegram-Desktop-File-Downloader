@@ -1,6 +1,19 @@
 ﻿# Telegram Desktop File Downloader Change Log 📋
 
-## v1.0.1 *(current)* 🆕
+## v1.0.2 *(current)* 🆕
+
+#### ✨ Improvements:
+
+ - Added an independent download direction setting to process visible download controls from top to bottom or bottom to top.
+ - Added keyboard accelerators and improved the tab order of the user interface.
+ - Simplified repetitive Activity log messages.
+ - Reduced deployment size by building OpenCV with only the required modules and their dependencies.
+
+#### 🛠️ Fixes:
+
+ - Existing downloading files from manual downloads in progress no longer block automation.
+
+## v1.0.1
 
 #### 🛠️ Fixes:
 

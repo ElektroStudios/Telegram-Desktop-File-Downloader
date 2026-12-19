@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Telegram Desktop File Downloader"
-APP_VERSION = (1, 0, 1, 0)
+APP_VERSION = (1, 0, 2, 0)
 COMPANY_NAME = "ElektroStudios"
 EXECUTABLE_NAME = "Telegram Desktop File Downloader.exe"
 SMOKE_REPORT_FILENAME = "smoke-report.json"

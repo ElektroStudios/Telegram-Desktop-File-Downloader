@@ -757,6 +757,57 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(app.clamp_preview_zoom(9), 8.0)
 
 
+class DownloadDirectionTests(unittest.TestCase):
+    def test_selects_live_control_by_vertical_direction(self):
+        top_left = (0.95, 10, 10, 8, 8)
+        top_right = (0.99, 40, 10, 8, 8)
+        bottom_left = (0.94, 15, 70, 8, 8)
+        bottom_right = (1.0, 40, 70, 8, 8)
+        matches = [bottom_right, top_right, bottom_left, top_left]
+        self.assertEqual(app.next_download_control(matches), top_left)
+        self.assertEqual(app.next_download_control(matches, 'down'), top_left)
+        self.assertEqual(app.next_download_control(matches, 'up'), bottom_left)
+        self.assertEqual(app.next_download_control([bottom_right, top_right], 'up'), bottom_right)
+        self.assertIsNone(app.next_download_control([], 'up'))
+
+    def test_automation_uses_download_order_independently_of_scroll(self):
+        import numpy as np
+
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        matches = [(0.96, 10, 10, 8, 8), (0.98, 20, 70, 8, 8)]
+        for scroll_direction in ('older', 'newer'):
+            for download_direction, expected in (('down', (14, 14, 1)), ('up', (24, 74, 1))):
+                with self.subTest(scroll=scroll_direction, download=download_direction):
+                    user32 = MagicMock()
+                    user32.RegisterHotKey.return_value = True
+                    user32.PeekMessageW.return_value = False
+                    user32.GetForegroundWindow.return_value = 1
+                    user32.IsIconic.return_value = False
+                    gui = MagicMock()
+                    gui.click.side_effect = app.UserAbort('End after the first click')
+                    watcher = MagicMock()
+                    watcher.__enter__.return_value = watcher
+                    index = MagicMock()
+                    with patch.object(app, 'WindowsDirectoryWatcher', return_value=watcher), \
+                            patch.object(app, 'DownloadDirectoryIndex', return_value=index), \
+                            patch.object(app, 'window_bounds', return_value=(0, 0, 100, 100)), \
+                            patch.object(app, 'pointer_parking_position', return_value=None), \
+                            patch.object(app, 'rgb_array', return_value=frame), \
+                            patch.object(app, 'live_preview_matches', return_value=(2, 2, 2)), \
+                            patch.object(app, 'all_matches', side_effect=[[], matches]), \
+                            patch.object(app, 'target_similarity', return_value=1.0), \
+                            patch.object(app, 'stationary_frame', return_value=False), \
+                            patch.object(app, 'SCROLL_DELAY', 0), \
+                            patch.object(app, 'CLICK_DELAY', 0):
+                        with self.assertRaises(app.UserAbort):
+                            app.automate(gui, None, np, user32, 1, (0, 0, 100, 100),
+                                         (0, 0, 100, 100), (), None, Path('.'), lambda _: None,
+                                         direction=scroll_direction, download_direction=download_direction)
+                    gui.scroll_in_window.assert_called_once_with(app.scroll_parameters(scroll_direction)[0], 1)
+                    gui.click.assert_called_once_with(*expected)
+                    user32.UnregisterHotKey.assert_called_once_with(None, 1)
+
+
 class ConcurrentDownloadTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -1048,7 +1099,7 @@ class AutomationShutdownTests(unittest.TestCase):
             window.reference = object()
             window.running = True
             window.stats.begin(time.monotonic())
-            window.launch(Path('.'), 'older')
+            window.launch(Path('.'), 'older', 'down')
             worker = window.worker_thread
             try:
                 self.assertIsNotNone(worker)
@@ -1093,8 +1144,8 @@ class AutomationShutdownTests(unittest.TestCase):
             startup.stats.begin(time.monotonic())
             with patch.object(W.QMessageBox, 'question', return_value=buttons.Yes):
                 self.assertTrue(startup.close())
-            startup.prepare_start(Path('.'), 'older')
-            startup.launch(Path('.'), 'older')
+            startup.prepare_start(Path('.'), 'older', 'down')
+            startup.launch(Path('.'), 'older', 'down')
             self.assertIsNone(startup.worker_thread)
             self.assertTrue(startup.stop_event.is_set())
             user32.RegisterHotKey.assert_called_once()
@@ -1109,6 +1160,185 @@ class AutomationShutdownTests(unittest.TestCase):
                 patch.object(W.QApplication, 'exec', new=exercise), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(app.run_gui(Path(folder) / app.SETTINGS_FILENAME), 0)
+
+
+class KeyboardNavigationTests(unittest.TestCase):
+    def test_keyboard_navigation_and_download_direction_settings(self):
+        try:
+            import PySide6  # noqa: F401
+        except ModuleNotFoundError as exc:
+            if exc.name == 'PySide6':
+                self.skipTest('PySide6 is unavailable in this test environment')
+            raise
+        command = [sys.executable, '-B', '-c',
+                   'import sys; sys.path.insert(0, sys.argv[1]); '
+                   'from test_application import KeyboardNavigationTests; '
+                   'KeyboardNavigationTests().exercise_keyboard_navigation()', str(ROOT / 'Tests')]
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                                env=dict(os.environ, QT_QPA_PLATFORM='offscreen'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def exercise_keyboard_navigation(self):
+        from PIL import Image
+        from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
+        from PySide6.QtTest import QTest
+
+        def check_mnemonics(window, extra=()):
+            buttons = window.findChildren(W.QAbstractButton)
+            # Ignore the unnamed arrow buttons internal to Qt's composite widgets.
+            texts = [button.text() for button in buttons if isinstance(button, (W.QPushButton, W.QCheckBox))]
+            texts += [label.text() for label in window.findChildren(W.QLabel) if label.buddy() is not None]
+            texts += list(extra)
+            mnemonics = [G.QKeySequence.mnemonic(text).toString() for text in texts]
+            self.assertTrue(all(mnemonics), texts)
+            self.assertEqual(len(mnemonics), len(set(mnemonics)), list(zip(texts, mnemonics)))
+
+        def check_label_focus(window, *, interactive=()):
+            for label in window.findChildren(W.QLabel):
+                if label not in interactive:
+                    self.assertEqual(label.focusPolicy(), C.Qt.FocusPolicy.NoFocus,
+                                     f'Informational label can receive focus: {label.text()!r}')
+
+        def check_tab_order(widgets, *, reverse=False, wrap=False):
+            # Check actual Tab/Shift+Tab navigation, including focus proxies.
+            # For a full cycle, start at a regular widget in both directions;
+            # do not give the link artificial focus before testing traversal.
+            qtapp = W.QApplication.instance()
+            if wrap:
+                sequence = [widgets[0], *(reversed(widgets[1:]) if reverse else widgets[1:]), widgets[0]]
+            else:
+                sequence = list(reversed(widgets)) if reverse else list(widgets)
+            sequence[0].setFocus()
+            qtapp.processEvents()
+            for index, expected in enumerate(sequence):
+                focus = qtapp.focusWidget()
+                self.assertTrue(focus is not None and (focus is expected or expected.isAncestorOf(focus)),
+                                f'Expected {expected!r}, got {focus!r}')
+                if index + 1 < len(sequence):
+                    QTest.keyClick(focus, C.Qt.Key.Key_Tab,
+                                   C.Qt.KeyboardModifier.ShiftModifier if reverse else C.Qt.KeyboardModifier.NoModifier)
+                    qtapp.processEvents()
+
+        def exercise(*_):
+            qtapp = W.QApplication.instance()
+            window = next(w for w in qtapp.topLevelWidgets() if isinstance(w, W.QMainWindow))
+            window.activateWindow()
+            qtapp.processEvents()
+            self.assertEqual(window.direction_combo.currentData(), 'newer')
+            self.assertEqual(window.download_direction_combo.currentData(), 'down')  # Legacy settings.
+            check_mnemonics(window)
+            check_label_focus(window, interactive=(window.github_link,))
+            self.assertTrue(window.github_link.openExternalLinks())
+            self.assertTrue(window.github_link.textInteractionFlags() & C.Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            self.assertTrue(window.github_link.focusPolicy() & C.Qt.FocusPolicy.TabFocus)
+            initial = [window.path, window.browse_btn, window.capture_btn, window.pattern_list,
+                       window.direction_combo, window.download_direction_combo, window.advanced_btn,
+                       window.wrap_check, window.autoscroll_check, window.log, window.github_link]
+            check_tab_order(initial, wrap=True)
+            check_tab_order(initial, reverse=True, wrap=True)
+            # Reach the link with Shift+Tab, then activate it without launching a browser.
+            window.path.setFocus()
+            QTest.keyClick(window.path, C.Qt.Key.Key_Tab, C.Qt.KeyboardModifier.ShiftModifier)
+            qtapp.processEvents()
+            self.assertIs(qtapp.focusWidget(), window.github_link)
+            for key in (C.Qt.Key.Key_Return, C.Qt.Key.Key_Enter):
+                with patch.object(G.QDesktopServices, 'openUrl', return_value=True) as open_url:
+                    QTest.keyClick(window.github_link, key)
+                    open_url.assert_called_once_with(C.QUrl(app.PROJECT_URL))
+            QTest.keyClick(window.github_link, C.Qt.Key.Key_Tab, C.Qt.KeyboardModifier.ShiftModifier)
+            qtapp.processEvents()
+            focus = qtapp.focusWidget()
+            self.assertTrue(focus is not None and (focus is window.log or window.log.isAncestorOf(focus)))
+            window.download_direction_combo.setCurrentIndex(window.download_direction_combo.findData('up'))
+            self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['download_direction'], 'up')
+            self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['scroll_direction'], 'newer')
+            window.saved = json.loads(settings.read_text(encoding='utf-8'))
+            window.loading_settings = True
+            window.restore_settings()
+            window.loading_settings = False
+            self.assertEqual(window.download_direction_combo.currentData(), 'up')
+            window.chat = window.image = Image.new('RGB', (320, 240))
+            window.region = (0, 0, 320, 240)
+            window.stage = 'preview'
+            window.template = (Image.new('RGB', (16, 16)),)
+            window.refresh_patterns()
+            ready = [window.path, window.browse_btn, window.capture_btn, window.region_btn,
+                     window.pattern_list, window.add_btn, window.replace_btn, window.remove_btn,
+                     window.clear_btn, window.direction_combo, window.download_direction_combo,
+                     window.advanced_btn, window.start_btn, window.wrap_check, window.autoscroll_check,
+                     window.log, window.github_link]
+            check_tab_order(ready, wrap=True)
+            check_tab_order(ready, reverse=True, wrap=True)
+            window.running = True
+            window.update_actions()
+            self.assertFalse(window.direction_combo.isEnabled())
+            self.assertFalse(window.download_direction_combo.isEnabled())
+            running = [window.stop_btn, window.wrap_check, window.autoscroll_check, window.log, window.github_link]
+            check_tab_order(running, wrap=True)
+            check_tab_order(running, reverse=True, wrap=True)
+            window.running = False
+            window.update_actions()
+
+            def inspect_selection(dialog):
+                dialog.show()
+                dialog.activateWindow()
+                qtapp.processEvents()
+                check_mnemonics(dialog)
+                check_label_focus(dialog)
+                buttons = {b.text().replace('&', ''): b for b in dialog.findChildren(W.QPushButton)}
+                expected = [buttons[name] for name in ('Fit to window', 'Out (−)', 'In (+)', 'Reset zoom')]
+                expected.append(dialog.findChild(W.QScrollArea))
+                if 'Capture current view' in buttons:
+                    expected.append(buttons['Capture current view'])
+                expected.append(buttons['Cancel'])
+                check_tab_order(expected)
+                confirm = buttons.get('Save selection', buttons.get('Use this area'))
+                self.assertFalse(confirm.isEnabled())
+                confirm.setEnabled(True)
+                check_tab_order([*expected, confirm])
+                dialog.hide()
+                return W.QDialog.DialogCode.Rejected
+
+            for mode in ('region', 'pattern'):
+                with patch.object(W.QDialog, 'exec', new=inspect_selection):
+                    self.assertIsNone(window.selection_dialog(mode))
+                C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
+
+            def inspect_advanced(dialog):
+                dialog.show()
+                dialog.activateWindow()
+                qtapp.processEvents()
+                tabs = dialog.findChild(W.QTabWidget)
+                check_mnemonics(dialog, [tabs.tabText(i) for i in range(tabs.count())])
+                check_label_focus(dialog)
+                buttons = {b.text().replace('&', ''): b for b in dialog.findChildren(W.QPushButton)}
+                for i, (_, definitions) in enumerate(app.ADVANCED_GROUPS):
+                    tabs.setCurrentIndex(i)
+                    qtapp.processEvents()
+                    fields = {field.toolTip(): field for field in tabs.widget(i).findChildren(W.QAbstractSpinBox)}
+                    expected = [tabs.tabBar(), *(fields[key] for key, *_ in definitions),
+                                buttons['Restore factory defaults'], buttons['OK'], buttons['Cancel']]
+                    check_tab_order(expected)
+                dialog.hide()
+                return W.QDialog.DialogCode.Rejected
+
+            with patch.object(W.QDialog, 'exec', new=inspect_advanced):
+                window.settings_dialog()
+            C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
+            window.close()
+            return 0
+
+        with tempfile.TemporaryDirectory() as folder:
+            settings = Path(folder) / app.SETTINGS_FILENAME
+            # Legacy settings still require the settings schema version; only the
+            # new download_direction property should be absent from this fixture.
+            legacy_settings = {'version': 1, 'scroll_direction': 'newer'}
+            settings.write_text(json.dumps(legacy_settings), encoding='utf-8')
+            self.assertEqual(app.load_settings(settings), (legacy_settings, None))
+            user32 = MagicMock()
+            with patch.object(app.ctypes, 'windll', SimpleNamespace(user32=user32, dwmapi=MagicMock()), create=True), \
+                    patch.object(W.QApplication, 'exec', new=exercise):
+                self.assertEqual(app.run_gui(settings), 0)
 
 
 @unittest.skipUnless(os.name == "nt", "Native Windows APIs require Windows")

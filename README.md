@@ -79,7 +79,7 @@ https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 2. Open the target Telegram chat and set the app's download folder to match Telegram Desktop's configured download directory. Existing transfers whose files are already in the download directory may continue.
 3. Click **Capture Telegram** and select the chat message area (excluding the top header and message input box).
 4. Click **Add download button…**, draw a rectangle around a download button, and click **Save selection**. Repeat for any additional button styles; use **Capture current view** inside the dialog if needed.
-5. Choose the scroll direction and click **Start downloads**. Keep Telegram and TDFD side by side—do not move, resize, or switch chats while automation is running.
+5. Choose **Scroll direction** (older or newer messages) and **Download direction** (bottom to top or top to bottom within the visible chat area), then click **Start downloads**. Keep Telegram and TDFD side by side—do not move, resize, or switch chats while automation is running.
 6. Press **Stop automation** or `Ctrl+Alt+F10` at any time to stop. If Telegram loses focus, automation pauses automatically until it returns to the foreground.
 
 ### Settings and Portability

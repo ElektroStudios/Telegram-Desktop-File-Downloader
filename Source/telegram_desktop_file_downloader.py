@@ -43,6 +43,8 @@ WINDOW_SETTLE_DELAY = 0.6
 # Default history traversal direction: "older" (wheel up) or "newer" (wheel down).
 # The GUI can override this value for each run.
 DEFAULT_SCROLL_DIRECTION = "older"
+# Default order of visible download controls (independent of history scrolling).
+DEFAULT_DOWNLOAD_DIRECTION = "down"
 # Maximum position difference used only for informational startup diagnostics.
 # A moved control is not an error: all actions use freshly detected controls.
 START_BUTTON_POSITION_TOLERANCE = 12
@@ -746,6 +748,14 @@ def scroll_parameters(direction):
     return (ticks if direction == 'older' else -ticks), direction
 
 
+def next_download_control(matches, direction=DEFAULT_DOWNLOAD_DIRECTION):
+    """Select the next live control vertically, keeping left-to-right ties."""
+    if direction not in ('up', 'down'):
+        raise ValueError(f'Invalid download direction: {direction!r}')
+    return min(matches, key=lambda match: (match[2] if direction == 'down' else -match[2], match[1]),
+               default=None)
+
+
 def pointer_parking_position(bounds, region=None):
     """Keep the pointer away from message controls, preferably in the chat header."""
     l,t,r,b = bounds
@@ -844,7 +854,7 @@ class AutomationStats:
         return f'Downloaded: {self.completed:,}', f'Active: {hours:02d}:{minutes:02d}:{seconds:02d}'
 
 
-def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, directory, emit, direction=DEFAULT_SCROLL_DIRECTION, stop_event=None, on_progress=None):
+def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, directory, emit, direction=DEFAULT_SCROLL_DIRECTION, stop_event=None, on_progress=None, *, download_direction=DEFAULT_DOWNLOAD_DIRECTION):
     def progress(kind, value=None):
         if on_progress is not None:
             on_progress(kind, value, time.monotonic())
@@ -872,7 +882,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 if user32.GetForegroundWindow() != hwnd or (hasattr(user32, 'IsIconic') and user32.IsIconic(hwnd)):
                     if not paused:
                         progress('paused')
-                        emit('Paused: Telegram is not in the foreground. Return to Telegram to resume. No clicks will be sent.')
+                        emit('Paused: Telegram is not in the foreground. Return to Telegram to resume.')
                         paused = True
                         focus_generation += 1
                     ready_since = None
@@ -970,11 +980,11 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                     if path not in candidates:
                         del observed[path]
                 if DOWNLOAD_MAX_TIMEOUT and now - started >= DOWNLOAD_MAX_TIMEOUT:
-                    raise RuntimeError('Maximum download duration reached. No additional downloads were started.')
+                    raise RuntimeError('Maximum download duration reached.')
                 if DOWNLOAD_IDLE_TIMEOUT and now - last_progress >= DOWNLOAD_IDLE_TIMEOUT:
-                    raise RuntimeError('Download idle timeout reached. No additional downloads were started.')
+                    raise RuntimeError('Download idle timeout reached.')
                 if now-last_report >= WAIT_STATUS_INTERVAL:
-                    emit(f'Still waiting for the current download ({int(now-started)} s elapsed, {int(now-last_progress)} s without disk changes). No additional downloads will be started.')
+                    emit(f'Still waiting for the current download ({int(now-started)} s elapsed, {int(now-last_progress)} s without disk changes).')
                     last_report=now
                 wait(FILE_POLL_INTERVAL)
 
@@ -991,13 +1001,12 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
         elif matched != expected:
             emit('Control positions changed. Using live detections instead of the previous coordinates.')
         progress('running')
-        emit(f'Started. Scroll direction: {direction}. Global stop: {ABORT_HOTKEY_LABEL}. Unlocked confirmation: {FILE_UNLOCK_CONFIRM_SECONDS:g} s; post-download delay: {DOWNLOAD_DELAY:g} s.')
+        emit(f'Started. Scroll direction: {direction}. Download direction: {download_direction}. Global stop: {ABORT_HOTKEY_LABEL}. Unlocked confirmation: {FILE_UNLOCK_CONFIRM_SECONDS:g} s; post-download delay: {DOWNLOAD_DELAY:g} s.')
         while True:
             current = frame()
-            buttons = all_matches(current, template, cv2, np)
-            if buttons:
-                # Process visible files from top to bottom, then left to right.
-                confidence, left, top, w, h = buttons[0]
+            button = next_download_control(all_matches(current, template, cv2, np), download_direction)
+            if button is not None:
+                confidence, left, top, w, h = button
                 x, y = left + w//2, top + h//2
                 # The initial O(N) index runs only once, not per click.
                 download_index.initialize()
@@ -1034,7 +1043,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 gui.moveTo(*(park if park is not None else (x2-8,y2-8)))
                 path = wait_for_file((left, top, w, h))
                 if path is None:
-                    raise RuntimeError('The current download could not be confirmed. No additional downloads were started.')
+                    raise RuntimeError('The current download could not be confirmed.')
                 completed += 1
                 progress('downloaded', completed)
                 unchanged = 0
@@ -1319,6 +1328,10 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
     downloads = C.QStandardPaths.writableLocation(C.QStandardPaths.StandardLocation.DownloadLocation)
     default_directory = Path(downloads) / 'Telegram Desktop' if downloads else DOWNLOAD_DIRECTORY
 
+    def set_tab_order(*widgets):
+        for first, second in zip(widgets, widgets[1:]):
+            W.QWidget.setTabOrder(first, second)
+
     class GripHandle(W.QSplitterHandle):
         def paintEvent(self,event):
             super().paintEvent(event)
@@ -1525,6 +1538,36 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.selected.emit(*(bounds or (0,0,0,0)))
             event.accept()
 
+    class RepositoryLink(W.QLabel):
+        """A single interactive hyperlink, with one stop in the focus chain."""
+        def __init__(self, color):
+            super().__init__(f'<a href="{PROJECT_URL}" style="color: {color};">🌐&nbsp;GitHub</a>')
+            self.link_color=G.QColor(color)
+            self.setTextFormat(C.Qt.TextFormat.RichText)
+            # QLabel's keyboard-link mode traverses its internal HTML anchors
+            # in addition to the widget focus chain. There is only one link:
+            # use the normal widget focus chain and activate it directly.
+            self.setTextInteractionFlags(C.Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            self.setOpenExternalLinks(True)
+            self.setFocusPolicy(C.Qt.FocusPolicy.StrongFocus)
+            self.setAccessibleName('GitHub')
+
+        def keyPressEvent(self, event):
+            if event.key() in (C.Qt.Key.Key_Return, C.Qt.Key.Key_Enter):
+                if not event.isAutoRepeat():
+                    G.QDesktopServices.openUrl(C.QUrl(PROJECT_URL))
+                event.accept()
+                return
+            super().keyPressEvent(event)
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            if self.hasFocus():
+                painter=G.QPainter(self)
+                painter.setPen(G.QPen(self.link_color, 1, C.Qt.PenStyle.DotLine))
+                painter.drawRect(self.rect().adjusted(1,1,-2,-2))
+                painter.end()
+
     class App(W.QMainWindow):
         def __init__(self):
             super().__init__()
@@ -1573,46 +1616,55 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 group=W.QGroupBox(title); inner=W.QVBoxLayout(group)
                 inner.setSpacing(8); panel.addWidget(group); return inner
             setup=section('1. Download destination')
-            destination_label = W.QLabel('Save files to (Telegram download folder)')
+            destination_label = W.QLabel('Save &files to (Telegram download folder)')
             destination_label.setWordWrap(True)
             setup.addWidget(destination_label)
             row=W.QHBoxLayout(); setup.addLayout(row)
             self.path=W.QLineEdit(str(default_directory)); row.addWidget(self.path,1)
-            self.browse_btn=self.button(row,'Browse…',self.browse)
+            destination_label.setBuddy(self.path)
+            self.browse_btn=self.button(row,'&Browse…',self.browse)
             capture=section('2. Capture and select the chat')
-            self.capture_btn=self.button(capture,'Capture Telegram',self.capture)
-            self.region_btn=self.button(capture,'Change chat area…',self.reset_selection)
+            self.capture_btn=self.button(capture,'&Capture Telegram',self.capture)
+            self.region_btn=self.button(capture,'C&hange chat area…',self.reset_selection)
             self.region_btn.setEnabled(False)
             self.detail=W.QLabel('Capture Telegram to select the area containing messages.'); self.detail.setWordWrap(True); self.detail.setObjectName('hint'); capture.addWidget(self.detail)
             pattern_layout=section('3. Teach the download buttons')
             explain=W.QLabel('Add each type of download button once. Select a button from the last capture, or refresh it inside the dialog if needed.'); explain.setWordWrap(True); pattern_layout.addWidget(explain)
             self.patterns_label=W.QLabel('0 saved patterns'); self.patterns_label.setObjectName('hint'); pattern_layout.addWidget(self.patterns_label)
-            self.pattern_list=W.QListWidget(); self.pattern_list.setIconSize(C.QSize(100,40)); self.pattern_list.setMinimumHeight(76); self.pattern_list.setMaximumHeight(125); pattern_layout.addWidget(self.pattern_list)
+            self.pattern_list=W.QListWidget(); self.pattern_list.setTabKeyNavigation(False); self.pattern_list.setIconSize(C.QSize(100,40)); self.pattern_list.setMinimumHeight(76); self.pattern_list.setMaximumHeight(125); pattern_layout.addWidget(self.pattern_list)
             self.pattern_list.currentRowChanged.connect(lambda _: self.update_actions())
-            self.add_btn=self.button(pattern_layout,'Add download button…',self.add_button)
+            self.add_btn=self.button(pattern_layout,'&Add download button…',self.add_button)
             row=W.QHBoxLayout(); pattern_layout.addLayout(row)
-            self.replace_btn=self.button(row,'Replace…',self.reset_button)
-            self.remove_btn=self.button(row,'Remove',self.remove_pattern)
-            self.clear_btn=self.button(pattern_layout,'Remove all',self.clear_patterns)
+            self.replace_btn=self.button(row,'&Replace…',self.reset_button)
+            self.remove_btn=self.button(row,'Re&move',self.remove_pattern)
+            self.clear_btn=self.button(pattern_layout,'Remove a&ll',self.clear_patterns)
             run_layout=section('4. Run downloads')
-            direction_row=W.QHBoxLayout(); run_layout.addLayout(direction_row)
-            direction_row.addWidget(W.QLabel('Scroll direction:'))
+            directions=W.QFormLayout(); run_layout.addLayout(directions)
+            directions.setFieldGrowthPolicy(W.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            scroll_label=W.QLabel('&Scroll direction:')
             self.direction_combo=W.QComboBox()
             self.direction_combo.addItem('Up – older messages','older')
             self.direction_combo.addItem('Down – newer messages','newer')
             self.direction_combo.setCurrentIndex(max(0,self.direction_combo.findData(DEFAULT_SCROLL_DIRECTION)))
-            direction_row.addWidget(self.direction_combo,1)
-            self.advanced_btn=self.button(run_layout,'Advanced settings…',self.settings_dialog)
-            self.start_btn=self.button(run_layout,'Start downloads',self.start); self.start_btn.setEnabled(False)
+            directions.addRow(scroll_label,self.direction_combo)
+            scroll_label.setBuddy(self.direction_combo)
+            download_label=W.QLabel('&Download direction:')
+            self.download_direction_combo=W.QComboBox()
+            self.download_direction_combo.addItem('Up – bottom to top','up')
+            self.download_direction_combo.addItem('Down – top to bottom','down')
+            directions.addRow(download_label,self.download_direction_combo)
+            download_label.setBuddy(self.download_direction_combo)
+            self.advanced_btn=self.button(run_layout,'Ad&vanced settings…',self.settings_dialog)
+            self.start_btn=self.button(run_layout,'S&tart downloads',self.start); self.start_btn.setEnabled(False)
             self.start_btn.setMinimumHeight(36); self.start_btn.setObjectName('primary')
-            self.stop_btn=self.button(run_layout,'Stop automation',self.request_stop); self.stop_btn.setEnabled(False)
+            self.stop_btn=self.button(run_layout,'Sto&p automation',self.request_stop); self.stop_btn.setEnabled(False)
             stop=W.QLabel(f'Global stop: {ABORT_HOTKEY_LABEL}'); run_layout.addWidget(stop)
             log_layout=section('5. Activity log')
             log_options=W.QHBoxLayout(); log_layout.addLayout(log_options)
-            self.wrap_check=W.QCheckBox('Word wrap'); self.wrap_check.setChecked(True); log_options.addWidget(self.wrap_check)
-            self.autoscroll_check=W.QCheckBox('Auto scroll'); self.autoscroll_check.setChecked(True); log_options.addWidget(self.autoscroll_check)
+            self.wrap_check=W.QCheckBox('&Word wrap'); self.wrap_check.setChecked(True); log_options.addWidget(self.wrap_check)
+            self.autoscroll_check=W.QCheckBox('A&uto scroll'); self.autoscroll_check.setChecked(True); log_options.addWidget(self.autoscroll_check)
             log_options.addStretch(1)
-            self.log=W.QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMinimumHeight(150); self.log.setMaximumHeight(230); self.log.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAsNeeded); self.log.setMaximumBlockCount(0); log_layout.addWidget(self.log)
+            self.log=W.QPlainTextEdit(); self.log.setReadOnly(True); self.log.setTabChangesFocus(True); self.log.setMinimumHeight(150); self.log.setMaximumHeight(230); self.log.setVerticalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAsNeeded); self.log.setMaximumBlockCount(0); log_layout.addWidget(self.log)
             # Application-wide information belongs outside the workflow groups
             # and the scroll area, so it remains visible throughout automation.
             self.status_bar=W.QStatusBar(self)
@@ -1631,11 +1683,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.status_bar.addPermanentWidget(self.download_count)
             self.status_bar.addPermanentWidget(self.active_time)
             link_color = '#70baff' if USE_DARK_THEME else '#005ea8'
-            self.github_link = W.QLabel(f'<a href="{PROJECT_URL}" style="color: {link_color};">🌐&nbsp;GitHub</a>')
-            self.github_link.setTextFormat(C.Qt.TextFormat.RichText)
-            self.github_link.setTextInteractionFlags(C.Qt.TextInteractionFlag.LinksAccessibleByMouse |
-                                                     C.Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
-            self.github_link.setOpenExternalLinks(True)
+            self.github_link = RepositoryLink(link_color)
             self.github_link.setToolTip(f'Open the project repository in your browser: {PROJECT_URL}')
             self.github_link.setContentsMargins(6,0,6,0)
             self.status_bar.addPermanentWidget(self.github_link)
@@ -1647,10 +1695,18 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.autoscroll_check.toggled.connect(self.log_options_changed)
             self.path.editingFinished.connect(self.persist)
             self.direction_combo.currentIndexChanged.connect(lambda _: self.persist())
+            self.download_direction_combo.currentIndexChanged.connect(lambda _: self.persist())
             self.settings_timer=C.QTimer(self); self.settings_timer.setSingleShot(True); self.settings_timer.timeout.connect(self.persist)
             self.path.textChanged.connect(lambda _: self.settings_timer.start(400))
             self.splitter.splitterMoved.connect(lambda *_: self.settings_timer.start(400))
             self.update_actions()
+            self.controls_scroll.setFocusPolicy(C.Qt.FocusPolicy.NoFocus)
+            set_tab_order(self.path, self.browse_btn, self.capture_btn, self.region_btn,
+                          self.pattern_list, self.add_btn, self.replace_btn, self.remove_btn,
+                          self.clear_btn, self.direction_combo, self.download_direction_combo,
+                          self.advanced_btn, self.start_btn, self.stop_btn, self.wrap_check,
+                          self.autoscroll_check, self.log, self.github_link)
+            self.path.setFocus()
             self.timer=C.QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(100)
 
         def set_status(self, text, detail=None):
@@ -1670,6 +1726,10 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             data=self.saved
             self.path.setText(str(data.get('download_directory',default_directory)))
             self.direction_combo.setCurrentIndex(max(0,self.direction_combo.findData(data.get('scroll_direction',DEFAULT_SCROLL_DIRECTION))))
+            download_direction=data.get('download_direction', DEFAULT_DOWNLOAD_DIRECTION)
+            if download_direction not in ('up','down'):
+                download_direction=DEFAULT_DOWNLOAD_DIRECTION
+            self.download_direction_combo.setCurrentIndex(self.download_direction_combo.findData(download_direction))
             for key, checkbox in (('log_word_wrap',self.wrap_check),('log_auto_scroll',self.autoscroll_check)):
                 value=data.get(key,True)
                 checkbox.setChecked(value if isinstance(value,bool) else True)
@@ -1699,6 +1759,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     self.encoded_template_source=self.template
                     self.encoded_patterns=patterns
                 data={'version':1,'download_directory':self.path.text(),'scroll_direction':self.direction_combo.currentData(),
+                      'download_direction':self.download_direction_combo.currentData(),
                       'advanced_settings':dict(self.advanced),
                       'file_unlock_confirm_seconds':self.advanced['FILE_UNLOCK_CONFIRM_SECONDS'],
                       'download_delay':self.advanced['DOWNLOAD_DELAY'],
@@ -1719,6 +1780,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             fields={}
             for title, definitions in ADVANCED_GROUPS:
                 scroll=W.QScrollArea(); scroll.setWidgetResizable(True)
+                scroll.setFocusPolicy(C.Qt.FocusPolicy.NoFocus)
                 body=W.QWidget(); column=W.QVBoxLayout(body)
                 for key,label,description,low,high,decimals,step,unit in definitions:
                     group=W.QGroupBox(label); form=W.QVBoxLayout(group)
@@ -1729,13 +1791,17 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     field.setValue(self.advanced[key]); field.setKeyboardTracking(False)
                     field.setToolTip(key); field.setAccessibleName(label); field.setAccessibleDescription(description)
                     form.addWidget(field); column.addWidget(group); fields[key]=field
-                column.addStretch(1); scroll.setWidget(body); tabs.addTab(scroll,title)
+                column.addStretch(1); scroll.setWidget(body); tabs.addTab(scroll,'&'+title.replace('&','&&'))
             buttons=W.QDialogButtonBox(W.QDialogButtonBox.StandardButton.Ok|W.QDialogButtonBox.StandardButton.Cancel)
-            reset=buttons.addButton('Restore factory defaults',W.QDialogButtonBox.ButtonRole.ResetRole)
+            reset=buttons.addButton('Restore &factory defaults',W.QDialogButtonBox.ButtonRole.ResetRole)
+            ok=buttons.button(W.QDialogButtonBox.StandardButton.Ok); ok.setText('&OK')
+            cancel=buttons.button(W.QDialogButtonBox.StandardButton.Cancel); cancel.setText('&Cancel')
             def restore_defaults():
                 for key,field in fields.items(): field.setValue(ADVANCED_DEFAULTS[key])
             reset.clicked.connect(restore_defaults)
             buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
+            set_tab_order(tabs.tabBar(), *fields.values(), reset, ok, cancel)
+            tabs.tabBar().setFocus()
             try:
                 if dialog.exec()==W.QDialog.DialogCode.Accepted:
                     self.advanced=apply_advanced_settings({key:field.value() for key,field in fields.items()})
@@ -1804,7 +1870,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.remove_btn.setEnabled(selected and not self.running)
             self.clear_btn.setEnabled(bool(self.template) and not self.running)
             self.start_btn.setEnabled(ready and self.stage=='preview' and bool(self.template))
-            for control in (self.path,self.browse_btn,self.capture_btn,self.direction_combo,self.advanced_btn,self.pattern_list):
+            for control in (self.path,self.browse_btn,self.capture_btn,self.direction_combo,self.download_direction_combo,self.advanced_btn,self.pattern_list):
                 control.setEnabled(not self.running and not self.capture_pending)
             self.stop_btn.setEnabled(self.running and not self.stop_event.is_set())
 
@@ -1903,21 +1969,19 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             view=Preview()
             view.selection_color='#27ef77'
             zoom_row=W.QHBoxLayout(); layout.addLayout(zoom_row)
-            self.button(zoom_row, 'Fit to window', view.fit_image)
+            fit_zoom=self.button(zoom_row, '&Fit to window', view.fit_image)
             zoom_row.addWidget(W.QLabel('Zoom:'))
-            zoom_out = self.button(zoom_row, '−', lambda: view.zoom(-1))
+            zoom_out = self.button(zoom_row, '&Out (−)', lambda: view.zoom(-1))
             zoom_out.setToolTip('Zoom out by 10 percentage points')
             zoom_out.setAccessibleName('Zoom out')
-            zoom_out.setFixedWidth(max(34, zoom_out.fontMetrics().horizontalAdvance('−') + 22))
             zoom_text = W.QLabel('100%')
             zoom_text.setAlignment(C.Qt.AlignmentFlag.AlignCenter)
             zoom_text.setMinimumWidth(zoom_text.fontMetrics().horizontalAdvance('800%') + 8)
             zoom_row.addWidget(zoom_text)
-            zoom_in = self.button(zoom_row, '+', lambda: view.zoom(1))
+            zoom_in = self.button(zoom_row, '&In (+)', lambda: view.zoom(1))
             zoom_in.setToolTip('Zoom in by 10 percentage points')
             zoom_in.setAccessibleName('Zoom in')
-            zoom_in.setFixedWidth(max(34, zoom_in.fontMetrics().horizontalAdvance('+') + 22))
-            reset_zoom = self.button(zoom_row, 'Reset zoom', lambda: view.set_zoom(1.0))
+            reset_zoom = self.button(zoom_row, '&Reset zoom', lambda: view.set_zoom(1.0))
             reset_zoom.setToolTip('Reset zoom to 100%')
             zoom_row.addStretch()
             zoom_help=W.QLabel('Mouse wheel: zoom around the cursor (50–800%, 10 percentage-point steps). Right-click and drag: pan. Left-click and drag: select.'); zoom_help.setWordWrap(True); layout.addWidget(zoom_help)
@@ -1931,8 +1995,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             initial_fit=C.QTimer(dialog); initial_fit.setSingleShot(True)
             initial_fit.timeout.connect(view.fit_image); initial_fit.start(0)
             row=W.QHBoxLayout(); layout.addLayout(row)
-            confirm=W.QPushButton('Use this area' if mode=='region' else 'Save selection'); confirm.setObjectName('primary'); confirm.setEnabled(False)
-            cancel=W.QPushButton('Cancel'); cancel.clicked.connect(dialog.reject)
+            confirm=W.QPushButton('&Use this area' if mode=='region' else '&Save selection'); confirm.setObjectName('primary'); confirm.setEnabled(False)
+            cancel=W.QPushButton('&Cancel'); cancel.clicked.connect(dialog.reject)
             def selected(x1,y1,x2,y2):
                 w,h=x2-x1,y2-y1; state['selection']=None
                 reason=None
@@ -1992,9 +2056,13 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 self.activate()
                 capture_timer.start(round(WINDOW_SETTLE_DELAY*1000))
             capture_timer.timeout.connect(finish_capture)
+            navigation=[fit_zoom, zoom_out, zoom_in, reset_zoom, image_scroll]
             if mode=='pattern':
-                capture_btn=W.QPushButton('Capture current view'); capture_btn.clicked.connect(recapture); row.addWidget(capture_btn)
+                capture_btn=W.QPushButton('Capture current &view'); capture_btn.clicked.connect(recapture); row.addWidget(capture_btn)
+                navigation.append(capture_btn)
             row.addStretch(); row.addWidget(cancel); row.addWidget(confirm); confirm.clicked.connect(dialog.accept)
+            set_tab_order(*navigation, cancel, confirm)
+            fit_zoom.setFocus()
             try:
                 if dialog.exec()!=W.QDialog.DialogCode.Accepted or state['selection'] is None:
                     return None
@@ -2079,7 +2147,9 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             if not self.path.text().strip() or not directory.is_absolute() or not directory.is_dir():
                 W.QMessageBox.critical(self,'Directory','Select an existing Telegram download directory.'); return
             direction=self.direction_combo.currentData()
-            answer=W.QMessageBox.question(self,'Confirm start',f'The program will locate the saved download patterns in the live Telegram window, click matching controls and scroll toward {direction} messages. The current view may differ from the preview.\n\nDirectory: {directory}\n\nGlobal stop: {ABORT_HOTKEY_LABEL}\n\nDo not change chats or move Telegram. Existing transfers with files already present in the download directory may continue. Avoid starting additional manual downloads during automation: files first appearing after an automatic click cannot be distinguished reliably. Keep both windows side by side to see the Activity log. Telegram must be in the foreground for automatic clicks; you can return here to pause or stop automation.')
+            download_direction=self.download_direction_combo.currentData()
+            order_description='bottom to top' if download_direction=='up' else 'top to bottom'
+            answer=W.QMessageBox.question(self,'Confirm start',f'The program will locate the saved download patterns in the live Telegram window, click matching controls from {order_description} and scroll toward {direction} messages. The current view may differ from the preview.\n\nDirectory: {directory}\n\nGlobal stop: {ABORT_HOTKEY_LABEL}\n\nDo not change chats or move Telegram. Existing transfers with files already present in the download directory may continue. Avoid starting additional manual downloads during automation: files first appearing after an automatic click cannot be distinguished reliably. Keep both windows side by side to see the Activity log. Telegram must be in the foreground for automatic clicks; you can return here to pause or stop automation.')
             if answer!=W.QMessageBox.StandardButton.Yes: return
             self.persist()
             self.stop_event.clear()
@@ -2088,7 +2158,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.running=True; self.update_actions()
             self.set_status('Starting automation…')
             self.write('Starting automation. The interface remains open; use Stop automation or the global hotkey to cancel.')
-            C.QTimer.singleShot(0,lambda:self.prepare_start(directory,direction))
+            C.QTimer.singleShot(0,lambda:self.prepare_start(directory,direction,download_direction))
 
         def request_stop(self):
             if not self.running: return
@@ -2097,14 +2167,14 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.set_status('Stopping automation…')
             self.write('Stop requested. Telegram may continue a transfer that has already started.')
 
-        def prepare_start(self,directory,direction):
+        def prepare_start(self,directory,direction,download_direction):
             if self.stop_event.is_set():
                 self.events.put(('progress',('finished',None,time.monotonic())))
                 self.events.put(('stopped',('Automation stopped by the user.',None))); return
             self.activate()
-            C.QTimer.singleShot(round(WINDOW_SETTLE_DELAY*1000),lambda:self.launch(directory,direction))
+            C.QTimer.singleShot(round(WINDOW_SETTLE_DELAY*1000),lambda:self.launch(directory,direction,download_direction))
 
-        def launch(self,directory,direction):
+        def launch(self,directory,direction,download_direction):
             if self.stop_event.is_set():
                 self.events.put(('progress',('finished',None,time.monotonic())))
                 self.events.put(('stopped',('Automation stopped by the user.',None))); return
@@ -2122,7 +2192,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 kind,msg='done','Finished scanning the chat.'
                 try:
                     automate(gui,cv2,np,user32,self.hwnd,self.bounds,self.region,templates,self.reference,directory,lambda s:self.events.put(('log',s)),direction=direction,stop_event=self.stop_event,
-                             on_progress=lambda kind,value,now:self.events.put(('progress',(kind,value,now))))
+                             on_progress=lambda kind,value,now:self.events.put(('progress',(kind,value,now))),
+                             download_direction=download_direction)
                 except (UserAbort,gui.FailSafeException,KeyboardInterrupt):
                     kind,msg='stopped','Automation stopped by the user.'
                 except Exception as exc:

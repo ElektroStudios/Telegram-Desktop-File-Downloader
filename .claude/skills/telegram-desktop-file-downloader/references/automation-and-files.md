@@ -1,7 +1,7 @@
 # Automation and download tracking
 
 - Identify the actual Telegram process and HWND, not just its window title. Keep Win32 signatures, physical capture coordinates and DPI handling correct. An explicit capture/start may activate Telegram; during automation, pause on focus loss without stealing focus. Discard frames captured across focus changes. Stop on invalid window geometry rather than clicking stale coordinates. Keep the GUI and global emergency stop responsive during waits, scans and focus pauses; balance native button presses/releases and release handles on cancellation.
-- Detect multiple user-selected **color** templates, suppress overlapping detections and process controls in reading order. Stored preview positions are informational, not click targets. Reacquire from the live view before every click. Compare the normal template before hovering: Telegram may change link appearance on mouse-over. Do not add OCR or filename/message-ID heuristics.
+- Detect multiple user-selected **color** templates, suppress overlapping detections and select the next live control using the configured download direction, independently of scroll direction. Keep left-to-right ordering for equal vertical coordinates. Stored preview positions are informational, not click targets. Reacquire from the live view before every click. Compare the normal template before hovering: Telegram may change link appearance on mouse-over. Do not add OCR or filename/message-ID heuristics.
 
 ## Transfer completion
 
