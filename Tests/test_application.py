@@ -12,7 +12,7 @@ import time
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Source"))
@@ -805,7 +805,7 @@ class DownloadDirectionTests(unittest.TestCase):
                                          direction=scroll_direction, download_direction=download_direction)
                     gui.scroll_in_window.assert_called_once_with(app.scroll_parameters(scroll_direction)[0], 1)
                     gui.click.assert_called_once_with(*expected)
-                    user32.UnregisterHotKey.assert_called_once_with(None, 1)
+                    self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
 
 
 class ConcurrentDownloadTests(unittest.TestCase):
@@ -921,8 +921,86 @@ class ConcurrentDownloadTests(unittest.TestCase):
         self.assertEqual(confirmed, [1])
         gui.click.assert_called_once()
         self.assertTrue(partial.is_file())
-        user32.UnregisterHotKey.assert_called_once_with(None, 1)
+        self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
 
+
+    def test_manual_pause_preserves_inflight_transfer_and_suspends_timeouts(self):
+        import numpy as np
+
+        user32 = MagicMock()
+        user32.GetForegroundWindow.return_value = 1
+        user32.IsIconic.return_value = False
+        messages = []
+        GlobalHotkeyTests.enqueue_messages(user32, messages)
+        self.watcher.__enter__.return_value = self.watcher
+        gui = MagicMock()
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        stop = threading.Event()
+        events = []
+        logs = []
+        clock = [0.0]
+        final = self.path('automatic.jpg')
+        manual = self.path('background.part')
+        manual.write_bytes(b'background')
+        partial = self.path('automatic.part')
+        pause_at = [None]
+        resumed_at = [None]
+        confirmation_probes = []
+        def click(*_):
+            self.create(partial.name)
+        def sleep(seconds):
+            clock[0] += max(seconds, 0.000001)
+            self.assertLess(clock[0], 10, 'Automation did not complete in simulated time')
+            if pause_at[0] is not None and resumed_at[0] is None:
+                gui.click.assert_called_once()
+                gui.scroll_in_window.assert_not_called()
+                self.assertNotIn(('downloaded', 1), events)
+                # Both the background transfer and the automatic transfer may
+                # rename while paused. Only the latter belongs to this click.
+                if partial.exists():
+                    self.rename(partial, final)
+                    self.rename(manual, self.path('background.mp4'))
+                if clock[0] - pause_at[0] >= 5:
+                    messages.append(2)
+            elif gui.click.called and pause_at[0] is None:
+                messages.append(2)
+        def report(kind, value, now):
+            events.append((kind, value))
+            if kind == 'paused':
+                pause_at[0] = now
+            elif kind == 'running' and pause_at[0] is not None:
+                resumed_at[0] = now
+            elif kind == 'downloaded':
+                stop.set()
+        def exclusive(path, _):
+            self.assertEqual(path, final)
+            self.assertIsNotNone(resumed_at[0])
+            confirmation_probes.append(clock[0])
+            return True, 'exclusive open succeeded'
+        gui.click.side_effect = click
+        with patch.object(app, 'WindowsDirectoryWatcher', return_value=self.watcher), \
+                patch.object(app, 'window_bounds', return_value=(0, 0, 100, 100)), \
+                patch.object(app, 'pointer_parking_position', return_value=None), \
+                patch.object(app, 'rgb_array', return_value=frame), \
+                patch.object(app, 'live_preview_matches', return_value=(1, 1, 1)), \
+                patch.object(app, 'all_matches', return_value=[(1.0, 10, 10, 8, 8)]), \
+                patch.object(app, 'target_similarity', side_effect=lambda *args: 0.0 if gui.click.called else 1.0), \
+                patch.object(app, 'exclusive_file_status', side_effect=exclusive), \
+                patch.multiple(app, CLICK_DELAY=0, FOCUS_RESUME_DELAY=0, FILE_POLL_INTERVAL=0.05,
+                               FILE_UNLOCK_CONFIRM_SECONDS=0.1, DOWNLOAD_MAX_TIMEOUT=0.5,
+                               DOWNLOAD_IDLE_TIMEOUT=0.5), \
+                patch.object(app.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(app.time, 'sleep', side_effect=sleep):
+            with self.assertRaises(app.UserAbort):
+                app.automate(gui, None, np, user32, 1, (0, 0, 100, 100),
+                             (0, 0, 100, 100), (), None, self.directory, logs.append,
+                             stop_event=stop, on_progress=report)
+        self.assertEqual(events, [('running', None), ('paused', 'manual'), ('running', None), ('downloaded', 1)])
+        self.assertGreaterEqual(resumed_at[0] - pause_at[0], 5)
+        self.assertGreaterEqual(confirmation_probes[-1] - confirmation_probes[0], 0.099)
+        self.assertEqual(sum(log == '[1] automatic.jpg' for log in logs), 1)
+        gui.click.assert_called_once()
+        gui.scroll_in_window.assert_not_called()
 
     def test_background_rename_split_across_click_boundary(self):
         old = self.path('manual.part')
@@ -1020,6 +1098,146 @@ class ConcurrentDownloadTests(unittest.TestCase):
             self.index.poll()
 
 
+class GlobalHotkeyTests(unittest.TestCase):
+    @staticmethod
+    def enqueue_messages(user32, messages):
+        def peek(pointer, *_):
+            if not messages:
+                return False
+            pointer._obj.wParam = messages.pop(0)
+            return True
+        user32.PeekMessageW.side_effect = peek
+
+    def test_defaults_and_legacy_settings(self):
+        self.assertEqual(app.restored_hotkeys({'version': 1}), app.DEFAULT_HOTKEYS)
+        self.assertEqual(app.check_hotkey_settings(app.DEFAULT_HOTKEYS),
+                         {'stop': (3, 0x79), 'pause': (3, 0x78)})
+
+    def test_custom_hotkeys_round_trip(self):
+        custom = {'stop': 'Ctrl+Shift+F8', 'pause': 'Meta+Alt+P'}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / app.SETTINGS_FILENAME
+            app.save_settings({'version': 1, 'hotkeys': custom}, path)
+            loaded, error = app.load_settings(path)
+            self.assertIsNone(error)
+            self.assertEqual(app.restored_hotkeys(loaded), custom)
+        self.assertEqual(app.check_hotkey_settings(custom),
+                         {'stop': (6, 0x77), 'pause': (9, ord('P'))})
+        self.assertIn('Win+Alt+P', app.hotkey_summary(custom))
+
+    def test_invalid_or_duplicate_hotkeys_recover(self):
+        for invalid in (None, '', 'Ctrl', 'Ctrl+F1, Ctrl+F2', 'Ctrl+Ctrl+F1',
+                        'Alt+Unknown', 'Num+1', 'Ctrl++', 123):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    app.hotkey_binding(invalid)
+                self.assertEqual(app.restored_hotkeys({'hotkeys': {'stop': invalid}}),
+                                 app.DEFAULT_HOTKEYS)
+        duplicate = {'stop': 'Ctrl+Alt+F9', 'pause': 'Alt+Ctrl+F9'}
+        with self.assertRaisesRegex(ValueError, 'different'):
+            app.check_hotkey_settings(duplicate)
+        self.assertEqual(app.restored_hotkeys({'hotkeys': duplicate}), app.DEFAULT_HOTKEYS)
+
+    def test_register_toggle_stop_and_release_both_keys(self):
+        user32 = MagicMock()
+        messages = []
+        self.enqueue_messages(user32, messages)
+        custom = {'stop': 'Ctrl+Shift+F8', 'pause': 'Meta+Alt+P'}
+        with app.global_hotkeys(user32, custom) as check:
+            self.assertEqual(user32.RegisterHotKey.call_args_list,
+                             [call(None, 1, 0x4006, 0x77), call(None, 2, 0x4009, ord('P'))])
+            self.assertFalse(check())
+            messages.append(2)
+            self.assertTrue(check())
+            self.assertTrue(check())
+            messages.append(2)
+            self.assertFalse(check())
+            messages.extend([2, 1, 2])
+            with self.assertRaises(app.UserAbort):
+                check()
+        self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
+
+    def test_registration_conflict_cleans_up_partial_registration(self):
+        for outcomes, expected, action in (([False], [], 'stop'),
+                                            ([True, False], [call(None, 1)], 'pause')):
+            with self.subTest(action=action):
+                user32 = MagicMock()
+                user32.RegisterHotKey.side_effect = outcomes
+                with self.assertRaisesRegex(RuntimeError, f'global {action} hotkey'):
+                    with app.global_hotkeys(user32):
+                        self.fail('Automation started without both hotkeys')
+                self.assertEqual(user32.UnregisterHotKey.call_args_list, expected)
+
+    def test_manual_pause_requires_explicit_resume_and_foreground(self):
+        user32 = MagicMock()
+        user32.GetForegroundWindow.return_value = 1
+        user32.IsIconic.return_value = False
+        messages = [2]
+        self.enqueue_messages(user32, messages)
+        gui = MagicMock()
+        watcher = MagicMock()
+        watcher.__enter__.return_value = watcher
+        events = []
+        waits = []
+        def sleep(_):
+            self.assertFalse(gui.click.called)
+            self.assertFalse(gui.scroll_in_window.called)
+            waits.append(1)
+            if len(waits) == 1:
+                # Losing and regaining focus must not release a manual pause.
+                user32.GetForegroundWindow.return_value = 2
+            elif len(waits) == 2:
+                user32.GetForegroundWindow.return_value = 1
+            elif len(waits) == 3:
+                user32.GetForegroundWindow.return_value = 2
+                messages.append(2)  # Resume while Telegram is not foreground.
+            elif len(waits) == 4:
+                user32.GetForegroundWindow.return_value = 1
+            else:
+                self.fail('Pause did not resume')
+        def report(kind, value, now):
+            events.append((kind, value))
+            if kind == 'running':
+                messages.append(1)
+        with patch.object(app, 'WindowsDirectoryWatcher', return_value=watcher), \
+                patch.object(app, 'window_bounds', return_value=(0, 0, 100, 100)), \
+                patch.object(app, 'FOCUS_RESUME_DELAY', 0), \
+                patch.object(app.time, 'sleep', side_effect=sleep):
+            with self.assertRaises(app.UserAbort):
+                app.automate(gui, None, None, user32, 1, (0, 0, 100, 100),
+                             (0, 0, 100, 100), (), None, Path('.'), lambda _: None,
+                             on_progress=report)
+        self.assertEqual(events, [('paused', 'manual'), ('paused', None), ('running', None)])
+        self.assertEqual(len(waits), 4)
+        self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
+        watcher.__exit__.assert_called_once()
+        gui.click.assert_not_called()
+        gui.scroll_in_window.assert_not_called()
+
+    def test_global_stop_during_manual_pause_releases_resources(self):
+        user32 = MagicMock()
+        user32.GetForegroundWindow.return_value = 1
+        user32.IsIconic.return_value = False
+        messages = [2]
+        self.enqueue_messages(user32, messages)
+        watcher = MagicMock()
+        watcher.__enter__.return_value = watcher
+        gui = MagicMock()
+        def progress(kind, value, now):
+            self.assertEqual((kind, value), ('paused', 'manual'))
+            messages.append(1)
+        with patch.object(app, 'WindowsDirectoryWatcher', return_value=watcher), \
+                patch.object(app.time, 'sleep'):
+            with self.assertRaises(app.UserAbort):
+                app.automate(gui, None, None, user32, 1, (0, 0, 100, 100),
+                             (0, 0, 100, 100), (), None, Path('.'), lambda _: None,
+                             on_progress=progress)
+        self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
+        watcher.__exit__.assert_called_once()
+        gui.click.assert_not_called()
+        gui.scroll_in_window.assert_not_called()
+
+
 class AutomationShutdownTests(unittest.TestCase):
     def test_focus_pause_cancellation_releases_hotkey_and_watcher(self):
         user32 = MagicMock()
@@ -1045,8 +1263,8 @@ class AutomationShutdownTests(unittest.TestCase):
                              stop_event=stop, on_progress=on_progress)
         self.assertEqual(progress, ['paused'])
         watcher.__exit__.assert_called_once()
-        user32.RegisterHotKey.assert_called_once()
-        user32.UnregisterHotKey.assert_called_once_with(None, 1)
+        self.assertEqual(user32.RegisterHotKey.call_count, 2)
+        self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
         gui.click.assert_not_called()
         gui.scroll.assert_not_called()
 
@@ -1059,7 +1277,7 @@ class AutomationShutdownTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'watcher unavailable'):
                 app.automate(MagicMock(), None, None, user32, 1, (0, 0, 100, 100),
                              (0, 0, 100, 100), (), None, Path('.'), lambda _: None)
-        user32.UnregisterHotKey.assert_called_once_with(None, 1)
+        self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
 
     def test_window_close_confirms_and_waits_for_worker_cleanup(self):
         try:
@@ -1123,7 +1341,7 @@ class AutomationShutdownTests(unittest.TestCase):
                 allow_cleanup.set()
                 worker.join(5)
                 self.assertFalse(worker.is_alive())
-                user32.UnregisterHotKey.assert_called_once_with(None, 1)
+                self.assertEqual(user32.UnregisterHotKey.call_args_list, [call(None, 2), call(None, 1)])
                 window.poll()
                 self.assertFalse(window.running)
                 self.assertIsNone(window.worker_thread)
@@ -1148,7 +1366,7 @@ class AutomationShutdownTests(unittest.TestCase):
             startup.launch(Path('.'), 'older', 'down')
             self.assertIsNone(startup.worker_thread)
             self.assertTrue(startup.stop_event.is_set())
-            user32.RegisterHotKey.assert_called_once()
+            self.assertEqual(user32.RegisterHotKey.call_count, 2)
             return 0
 
         with tempfile.TemporaryDirectory() as folder, \
@@ -1226,6 +1444,8 @@ class KeyboardNavigationTests(unittest.TestCase):
             qtapp.processEvents()
             self.assertEqual(window.direction_combo.currentData(), 'newer')
             self.assertEqual(window.download_direction_combo.currentData(), 'down')  # Legacy settings.
+            self.assertEqual(window.hotkeys, app.DEFAULT_HOTKEYS)
+            self.assertEqual(window.hotkey_info.text(), app.hotkey_summary(app.DEFAULT_HOTKEYS))
             check_mnemonics(window)
             check_label_focus(window, interactive=(window.github_link,))
             self.assertTrue(window.github_link.openExternalLinks())
@@ -1319,12 +1539,79 @@ class KeyboardNavigationTests(unittest.TestCase):
                     expected = [tabs.tabBar(), *(fields[key] for key, *_ in definitions),
                                 buttons['Restore factory defaults'], buttons['OK'], buttons['Cancel']]
                     check_tab_order(expected)
+                tabs.setCurrentIndex(len(app.ADVANCED_GROUPS))
+                qtapp.processEvents()
+                hotkeys = tabs.currentWidget().findChildren(W.QKeySequenceEdit)
+                self.assertEqual(len(hotkeys), 2)
+                self.assertTrue(all(field.maximumSequenceLength() == 1 for field in hotkeys))
+                expected = [tabs.tabBar(), *hotkeys, buttons['Restore factory defaults'], buttons['OK'], buttons['Cancel']]
+                check_tab_order(expected)
+                check_tab_order(expected, reverse=True)
+                hotkeys[0].setKeySequence(G.QKeySequence('Ctrl+Shift+F8'))
+                # Cancel must not apply edited shortcuts.
                 dialog.hide()
                 return W.QDialog.DialogCode.Rejected
 
             with patch.object(W.QDialog, 'exec', new=inspect_advanced):
                 window.settings_dialog()
             C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
+            self.assertEqual(window.hotkeys, app.DEFAULT_HOTKEYS)
+
+            custom = {'stop': 'Ctrl+Shift+F8', 'pause': 'Ctrl+Shift+F7'}
+            def edit_advanced(dialog):
+                tabs = dialog.findChild(W.QTabWidget)
+                tabs.setCurrentIndex(len(app.ADVANCED_GROUPS))
+                fields = tabs.currentWidget().findChildren(W.QKeySequenceEdit)
+                buttons = dialog.findChild(W.QDialogButtonBox)
+                ok = buttons.button(W.QDialogButtonBox.StandardButton.Ok)
+                # A duplicate must leave the dialog unaccepted.
+                fields[0].setKeySequence(G.QKeySequence(app.DEFAULT_HOTKEYS['pause']))
+                with patch.object(W.QMessageBox, 'warning') as warning:
+                    ok.click()
+                    warning.assert_called_once()
+                self.assertNotEqual(dialog.result(), W.QDialog.DialogCode.Accepted)
+                for field, action in zip(fields, custom):
+                    field.setKeySequence(G.QKeySequence(custom[action]))
+                # A Windows registration conflict also keeps the dialog open.
+                user32.RegisterHotKey.side_effect = [True, False]
+                with patch.object(W.QMessageBox, 'warning') as warning:
+                    ok.click()
+                    warning.assert_called_once()
+                self.assertNotEqual(dialog.result(), W.QDialog.DialogCode.Accepted)
+                user32.RegisterHotKey.side_effect = None
+                user32.RegisterHotKey.return_value = True
+                ok.click()
+                self.assertEqual(dialog.result(), W.QDialog.DialogCode.Accepted)
+                return dialog.result()
+            with patch.object(W.QDialog, 'exec', new=edit_advanced), \
+                    patch.object(window, 'show_matches'):
+                window.settings_dialog()
+            C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
+            self.assertEqual(window.hotkeys, custom)
+            self.assertEqual(window.hotkey_info.text(), app.hotkey_summary(custom))
+            self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['hotkeys'], custom)
+            restored = type(window)()
+            self.assertEqual(restored.hotkeys, custom)
+            self.assertEqual(restored.hotkey_info.text(), app.hotkey_summary(custom))
+            restored.close()
+            restored.timer.stop()
+            restored.settings_timer.stop()
+
+            def reset_advanced(dialog):
+                tabs = dialog.findChild(W.QTabWidget)
+                fields = tabs.widget(len(app.ADVANCED_GROUPS)).findChildren(W.QKeySequenceEdit)
+                reset = next(b for b in dialog.findChildren(W.QPushButton) if b.text() == 'Restore &factory defaults')
+                reset.click()
+                self.assertEqual([field.keySequence().toString(G.QKeySequence.SequenceFormat.PortableText)
+                                  for field in fields], list(app.DEFAULT_HOTKEYS.values()))
+                dialog.findChild(W.QDialogButtonBox).button(W.QDialogButtonBox.StandardButton.Ok).click()
+                return dialog.result()
+            with patch.object(W.QDialog, 'exec', new=reset_advanced), \
+                    patch.object(window, 'show_matches'):
+                window.settings_dialog()
+            C.QCoreApplication.sendPostedEvents(None, C.QEvent.Type.DeferredDelete)
+            self.assertEqual(window.hotkeys, app.DEFAULT_HOTKEYS)
+            self.assertEqual(json.loads(settings.read_text(encoding='utf-8'))['hotkeys'], app.DEFAULT_HOTKEYS)
             window.close()
             return 0
 

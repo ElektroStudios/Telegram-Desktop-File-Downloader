@@ -4,6 +4,9 @@
 
 #### ✨ Improvements:
 
+ - Added configurable global stop and pause/resume hotkeys in Advanced settings, with persistent configuration, conflict validation and factory defaults.
+ - Added manual pause/resume without changing Telegram's focus; the interface displays both shortcuts and the current pause state. Pending transfers remain tracked, and automation delays and download timeouts exclude paused time.
+
  - Added an independent download direction setting to process visible download controls from top to bottom or bottom to top.
  - Added keyboard accelerators and improved the tab order of the user interface.
  - Simplified repetitive Activity log messages.

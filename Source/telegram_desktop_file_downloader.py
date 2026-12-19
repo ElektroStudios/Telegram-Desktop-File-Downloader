@@ -28,11 +28,21 @@ from app_info import APP_NAME, SMOKE_REPORT_FILENAME, application_directory, app
 # =========================== CONFIGURATION ===========================
 # Must match Telegram Desktop's configured Download path. Do not use its cache.
 DOWNLOAD_DIRECTORY = Path.home() / "Downloads" / "Telegram Desktop"
-# Global emergency-stop hotkey: Ctrl+Alt+F10. Windows modifier flags and virtual-key code.
-ABORT_HOTKEY_MODIFIERS = 0x0002 | 0x0001  # MOD_CONTROL | MOD_ALT
-ABORT_HOTKEY_VK = 0x79  # VK_F10
-# Human-readable name shown in the console; update if changing the hotkey above.
-ABORT_HOTKEY_LABEL = "Ctrl+Alt+F10"
+# Global hotkeys use Qt's portable, single-chord names in the settings file.
+DEFAULT_HOTKEYS = {'stop': 'Ctrl+Alt+F10', 'pause': 'Ctrl+Alt+F9'}
+HOTKEY_IDS = {'stop': 1, 'pause': 2}
+HOTKEY_MODIFIERS = {'Ctrl': 0x0002, 'Alt': 0x0001, 'Shift': 0x0004, 'Meta': 0x0008}
+HOTKEY_KEYS = {
+    **{chr(vk): vk for vk in range(0x30, 0x3A)},
+    **{chr(vk): vk for vk in range(0x41, 0x5B)},
+    **{f'F{i}': 0x6F + i for i in range(1, 25)},
+    'Esc': 0x1B, 'Tab': 0x09, 'Backspace': 0x08, 'Return': 0x0D,
+    'Enter': 0x0D, 'Space': 0x20, 'PgUp': 0x21, 'PgDown': 0x22,
+    'End': 0x23, 'Home': 0x24, 'Left': 0x25, 'Up': 0x26,
+    'Right': 0x27, 'Down': 0x28, 'Ins': 0x2D, 'Del': 0x2E,
+    'Pause': 0x13, 'Print': 0x2C, 'Menu': 0x5D,
+    'CapsLock': 0x14, 'NumLock': 0x90, 'ScrollLock': 0x91,
+}
 # Maximum polling interval during interruptible waits, in seconds.
 ABORT_POLL_INTERVAL = 0.05
 # Minimum normalized similarity (0.0 to 1.0) to a selected color template.
@@ -171,6 +181,54 @@ def validated_advanced_settings(data):
         except (ValueError, TypeError, OverflowError):
             pass
     return values
+
+
+def hotkey_binding(text):
+    """Convert one portable key combination to Windows modifier and VK flags.
+
+    Use layout-independent keys; do not guess OEM punctuation or keypad mappings.
+    """
+    if not isinstance(text, str):
+        raise ValueError('Enter a single key combination.')
+    parts = text.split('+')
+    modifiers, key = parts[:-1], parts[-1]
+    if (key not in HOTKEY_KEYS or len(set(modifiers)) != len(modifiers)
+            or any(modifier not in HOTKEY_MODIFIERS for modifier in modifiers)):
+        raise ValueError('Use one combination of Ctrl, Alt, Shift or Win with a letter, digit, function or navigation key.')
+    return sum(HOTKEY_MODIFIERS[modifier] for modifier in modifiers), HOTKEY_KEYS[key]
+
+
+def check_hotkey_settings(hotkeys):
+    bindings = {action: hotkey_binding(hotkeys[action]) for action in DEFAULT_HOTKEYS}
+    if bindings['stop'] == bindings['pause']:
+        raise ValueError('Global stop and pause/resume must use different key combinations.')
+    return bindings
+
+
+def restored_hotkeys(data):
+    """Keep old settings compatible and recover invalid persisted shortcuts."""
+    saved = data.get('hotkeys', {}) if isinstance(data, dict) else {}
+    result = dict(DEFAULT_HOTKEYS)
+    if isinstance(saved, dict):
+        for action in result:
+            try:
+                hotkey_binding(saved.get(action))
+            except ValueError:
+                continue
+            result[action] = saved[action]
+    try:
+        check_hotkey_settings(result)
+    except ValueError:
+        return dict(DEFAULT_HOTKEYS)
+    return result
+
+
+def hotkey_label(text):
+    return text.replace('Meta+', 'Win+')
+
+
+def hotkey_summary(hotkeys):
+    return f'Global stop: {hotkey_label(hotkeys["stop"])}  |  Global pause/resume: {hotkey_label(hotkeys["pause"])}'
 
 
 def apply_advanced_settings(values):
@@ -587,24 +645,38 @@ class UserAbort(KeyboardInterrupt):
 
 
 @contextmanager
-def global_hotkeys(user32):
-    """Register the emergency key on the automation thread and always release it."""
+def global_hotkeys(user32, hotkeys=None):
+    """Register both keys on the calling thread and release even partial registrations."""
+    hotkeys = DEFAULT_HOTKEYS if hotkeys is None else hotkeys
+    bindings = check_hotkey_settings(hotkeys)
     user32.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
     user32.RegisterHotKey.restype = wintypes.BOOL
     user32.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.UnregisterHotKey.restype = wintypes.BOOL
     user32.PeekMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT)
     user32.PeekMessageW.restype = wintypes.BOOL
-    if not user32.RegisterHotKey(None, 1, ABORT_HOTKEY_MODIFIERS | 0x4000, ABORT_HOTKEY_VK):
-        raise RuntimeError(f'Could not register {ABORT_HOTKEY_LABEL}. Close the application using this shortcut.')
+    registered = []
+    paused = False
     try:
+        for action, (modifiers, vk) in bindings.items():
+            identifier = HOTKEY_IDS[action]
+            if not user32.RegisterHotKey(None, identifier, modifiers | 0x4000, vk):  # MOD_NOREPEAT
+                raise RuntimeError(f'Could not register the global {action} hotkey ({hotkey_label(hotkeys[action])}). Choose a different shortcut or close the application using it.')
+            registered.append(identifier)
+
         def check():
+            nonlocal paused
             msg = wintypes.MSG()
             while user32.PeekMessageW(ctypes.byref(msg), None, 0x0312, 0x0312, 1):
-                if msg.wParam == 1:
+                if msg.wParam == HOTKEY_IDS['stop']:
                     raise UserAbort('Emergency stop.')
+                if msg.wParam == HOTKEY_IDS['pause']:
+                    paused = not paused
+            return paused
         yield check
     finally:
-        user32.UnregisterHotKey(None, 1)
+        for identifier in reversed(registered):
+            user32.UnregisterHotKey(None, identifier)
 
 
 def window_title(user32, hwnd):
@@ -854,7 +926,9 @@ class AutomationStats:
         return f'Downloaded: {self.completed:,}', f'Active: {hours:02d}:{minutes:02d}:{seconds:02d}'
 
 
-def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, directory, emit, direction=DEFAULT_SCROLL_DIRECTION, stop_event=None, on_progress=None, *, download_direction=DEFAULT_DOWNLOAD_DIRECTION):
+def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, directory, emit, direction=DEFAULT_SCROLL_DIRECTION, stop_event=None, on_progress=None, *, download_direction=DEFAULT_DOWNLOAD_DIRECTION, hotkeys=None):
+    hotkeys = dict(DEFAULT_HOTKEYS if hotkeys is None else hotkeys)
+
     def progress(kind, value=None):
         if on_progress is not None:
             on_progress(kind, value, time.monotonic())
@@ -863,47 +937,73 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
     x1, y1, width, height = region
     x2, y2 = x1 + width, y1 + height
     completed = unchanged = scrolls = target_changes = 0
-    with global_hotkeys(user32) as check_hotkey, WindowsDirectoryWatcher(directory) as watcher:
+    with global_hotkeys(user32, hotkeys) as check_hotkey, WindowsDirectoryWatcher(directory) as watcher:
+        manual_paused = False
+        transfer_pending = False
+        paused_seconds = 0.0
+
         def check_abort():
+            nonlocal manual_paused
             if stop_event is not None and stop_event.is_set():
                 raise UserAbort('Stop requested from the interface.')
-            check_hotkey()
+            manual_paused = check_hotkey()
+
         download_index = DownloadDirectoryIndex(directory, watcher, check_abort, emit)
         focus_generation = 0
+
+        def active_now():
+            return time.monotonic() - paused_seconds
+
         def verify():
-            nonlocal focus_generation
-            paused = False
+            nonlocal focus_generation, paused_seconds
+            reason = None
+            pause_started = None
             ready_since = None
+            pause_label = hotkey_label(hotkeys['pause'])
             while True:
                 check_abort()
                 gui.failSafeCheck()
                 if hasattr(user32, 'IsWindow') and not user32.IsWindow(hwnd):
                     raise RuntimeError('Telegram was closed. Capture its window again.')
-                if user32.GetForegroundWindow() != hwnd or (hasattr(user32, 'IsIconic') and user32.IsIconic(hwnd)):
-                    if not paused:
-                        progress('paused')
-                        emit('Paused: Telegram is not in the foreground. Return to Telegram to resume.')
-                        paused = True
+                foreground = (user32.GetForegroundWindow() == hwnd
+                              and not (hasattr(user32, 'IsIconic') and user32.IsIconic(hwnd)))
+                blocked = 'manual' if manual_paused else ('focus' if not foreground else None)
+                if blocked is not None:
+                    if reason is None:
+                        pause_started = time.monotonic()
                         focus_generation += 1
+                    if reason != blocked:
+                        progress('paused', 'manual' if blocked == 'manual' else None)
+                        if blocked == 'manual':
+                            emit(f'Paused manually. Press {pause_label} to resume.')
+                        else:
+                            emit('Paused: Telegram is not in the foreground. Return to Telegram to resume.')
+                        reason = blocked
                     ready_since = None
                 else:
                     if window_bounds(user32, hwnd) != bounds:
                         raise RuntimeError('Telegram moved or resized. Capture the window again.')
-                    if not paused:
+                    if reason is None:
                         return
                     if ready_since is None:
                         ready_since = time.monotonic()
-                    if time.monotonic() - ready_since >= FOCUS_RESUME_DELAY:
+                    now = time.monotonic()
+                    if now - ready_since >= FOCUS_RESUME_DELAY:
+                        paused_seconds += now - pause_started
                         progress('running')
-                        emit('Telegram is in the foreground again. Resuming automatically.')
+                        emit('Automation resumed.' if reason == 'manual' else 'Telegram is in the foreground again. Resuming automatically.')
                         return
+                # Telegram may finish an in-flight transfer during a pause. Keep
+                # draining ordered notifications without confirming any file or
+                # issuing input; preserve attribution across the pause.
+                download_index._consume_events(track_new=transfer_pending)
                 time.sleep(ABORT_POLL_INTERVAL)
 
         def wait(seconds):
-            deadline = time.monotonic() + seconds
+            deadline = active_now() + seconds
             while True:
                 verify()
-                remaining = deadline - time.monotonic()
+                remaining = deadline - active_now()
                 if remaining <= 0:
                     return
                 time.sleep(min(ABORT_POLL_INTERVAL, remaining))
@@ -920,18 +1020,18 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
         def wait_for_file(control):
             observed = {}
             announced = {}
-            started = last_progress = last_report = time.monotonic()
+            started = last_progress = last_report = active_now()
             previous = ({}, False)
             left, top, w, h = control
             last_generation = focus_generation
             while True:
                 verify()
                 if last_generation != focus_generation:
-                    # Do not credit time spent away from Telegram as a continuously
-                    # observed unlocked interval. Recheck from the beginning.
+                    # Do not credit manual or focus pauses as continuously
+                    # observed unlocked time. Recheck from the beginning.
                     observed.clear()
                     last_generation = focus_generation
-                now = time.monotonic()
+                now = active_now()
                 changed, temporary_active = download_index.poll()
                 snapshot = (changed, temporary_active)
                 if snapshot != previous:
@@ -967,6 +1067,11 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                     # Re-read metadata after the exclusive-open check; the file may
                     # have changed between directory enumeration and the probe.
                     confirmed_snapshot = download_index.poll()
+                    verify()
+                    if last_generation != focus_generation:
+                        observed.clear()
+                        last_generation = focus_generation
+                        continue
                     if confirmed_snapshot != snapshot:
                         observed.pop(path,None)
                         continue
@@ -1001,9 +1106,10 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
         elif matched != expected:
             emit('Control positions changed. Using live detections instead of the previous coordinates.')
         progress('running')
-        emit(f'Started. Scroll direction: {direction}. Download direction: {download_direction}. Global stop: {ABORT_HOTKEY_LABEL}. Unlocked confirmation: {FILE_UNLOCK_CONFIRM_SECONDS:g} s; post-download delay: {DOWNLOAD_DELAY:g} s.')
+        emit(f'Started. Scroll direction: {direction}. Download direction: {download_direction}. {hotkey_summary(hotkeys)}. Unlocked confirmation: {FILE_UNLOCK_CONFIRM_SECONDS:g} s; post-download delay: {DOWNLOAD_DELAY:g} s.')
         while True:
             current = frame()
+            generation = focus_generation
             button = next_download_control(all_matches(current, template, cv2, np), download_direction)
             if button is not None:
                 confidence, left, top, w, h = button
@@ -1013,6 +1119,8 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 wait(CLICK_DELAY)
                 # Verify BEFORE hovering, because hovering can underline or recolor DOWNLOAD.
                 live = frame()
+                if generation != focus_generation:
+                    continue
                 patch = live[top:top+h,left:left+w]
                 if target_similarity(patch, template, cv2) < MATCH_THRESHOLD:
                     target_changes += 1
@@ -1031,12 +1139,15 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                     continue
                 # Capture a sparse baseline immediately before sending input.
                 download_index.begin()
-                check_abort()
+                verify()
+                if generation != focus_generation:
+                    continue
                 try:
                     gui.click(x1 + x, y1 + y, hwnd)
                 except FocusInterrupted:
                     verify()
                     continue
+                transfer_pending = True
                 emit(f'Left click sent to ({x1+x}, {y1+y}); match={confidence:.3f}. Waiting for a file in {directory}…')
                 # Park the pointer immediately, so hover effects cannot obscure controls.
                 verify()
@@ -1044,6 +1155,7 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 path = wait_for_file((left, top, w, h))
                 if path is None:
                     raise RuntimeError('The current download could not be confirmed.')
+                transfer_pending = False
                 completed += 1
                 progress('downloaded', completed)
                 unchanged = 0
@@ -1057,7 +1169,6 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 continue
             if MAX_SCROLLS and scrolls >= MAX_SCROLLS:
                 break
-            generation = focus_generation
             verify()
             if generation != focus_generation:
                 continue
@@ -1067,7 +1178,9 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
                 continue
             if user32.GetForegroundWindow() != hwnd:
                 continue
-            check_abort()
+            verify()
+            if generation != focus_generation:
+                continue
             try:
                 if hasattr(gui,'scroll_in_window'):
                     gui.scroll_in_window(wheel_ticks,hwnd)
@@ -1080,6 +1193,9 @@ def automate(gui, cv2, np, user32, hwnd, bounds, region, template, reference, di
             emit(f'Looking for {direction} messages… scroll {scrolls}')
             wait(SCROLL_DELAY)
             new = frame()
+            if generation != focus_generation:
+                unchanged = 0
+                continue
             unchanged = unchanged + 1 if stationary_frame(current,new,cv2,np) else 0
             if unchanged >= MAX_UNCHANGED_SCROLLS:
                 emit(f'No visible scrolling progress after {unchanged} attempts toward {direction} messages.')
@@ -1579,6 +1695,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.encoded_template_source=None
             self.encoded_patterns=[]
             self.advanced=apply_advanced_settings(validated_advanced_settings(self.saved))
+            self.hotkeys=restored_hotkeys(self.saved)
             self.stop_event=threading.Event()
             self.last_region_settings={k:self.saved[k] for k in ('capture_bounds','region') if k in self.saved}
             self.loading_settings=True
@@ -1658,7 +1775,10 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.start_btn=self.button(run_layout,'S&tart downloads',self.start); self.start_btn.setEnabled(False)
             self.start_btn.setMinimumHeight(36); self.start_btn.setObjectName('primary')
             self.stop_btn=self.button(run_layout,'Sto&p automation',self.request_stop); self.stop_btn.setEnabled(False)
-            stop=W.QLabel(f'Global stop: {ABORT_HOTKEY_LABEL}'); run_layout.addWidget(stop)
+            self.hotkey_info=W.QLabel(hotkey_summary(self.hotkeys))
+            self.hotkey_info.setWordWrap(True)
+            self.hotkey_info.setFocusPolicy(C.Qt.FocusPolicy.NoFocus)
+            run_layout.addWidget(self.hotkey_info)
             log_layout=section('5. Activity log')
             log_options=W.QHBoxLayout(); log_layout.addLayout(log_options)
             self.wrap_check=W.QCheckBox('&Word wrap'); self.wrap_check.setChecked(True); log_options.addWidget(self.wrap_check)
@@ -1724,6 +1844,8 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
 
         def restore_settings(self):
             data=self.saved
+            self.hotkeys=restored_hotkeys(data)
+            self.hotkey_info.setText(hotkey_summary(self.hotkeys))
             self.path.setText(str(data.get('download_directory',default_directory)))
             self.direction_combo.setCurrentIndex(max(0,self.direction_combo.findData(data.get('scroll_direction',DEFAULT_SCROLL_DIRECTION))))
             download_direction=data.get('download_direction', DEFAULT_DOWNLOAD_DIRECTION)
@@ -1761,6 +1883,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 data={'version':1,'download_directory':self.path.text(),'scroll_direction':self.direction_combo.currentData(),
                       'download_direction':self.download_direction_combo.currentData(),
                       'advanced_settings':dict(self.advanced),
+                      'hotkeys':dict(self.hotkeys),
                       'file_unlock_confirm_seconds':self.advanced['FILE_UNLOCK_CONFIRM_SECONDS'],
                       'download_delay':self.advanced['DOWNLOAD_DELAY'],
                       'log_word_wrap':self.wrap_check.isChecked(),'log_auto_scroll':self.autoscroll_check.isChecked(),
@@ -1775,7 +1898,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             dialog=W.QDialog(self); dialog.setWindowTitle('Advanced settings'); dialog.resize(700,650)
             dialog.setWindowFlag(C.Qt.WindowType.WindowMaximizeButtonHint,True)
             layout=W.QVBoxLayout(dialog)
-            intro=W.QLabel('Configure recognition, download completion and history scrolling. Changes take effect only when you click OK.'); intro.setWordWrap(True); layout.addWidget(intro)
+            intro=W.QLabel('Configure recognition, download completion, history scrolling and global hotkeys. Changes take effect only when you click OK.'); intro.setWordWrap(True); layout.addWidget(intro)
             tabs=W.QTabWidget(); layout.addWidget(tabs,1)
             fields={}
             for title, definitions in ADVANCED_GROUPS:
@@ -1792,19 +1915,62 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                     field.setToolTip(key); field.setAccessibleName(label); field.setAccessibleDescription(description)
                     form.addWidget(field); column.addWidget(group); fields[key]=field
                 column.addStretch(1); scroll.setWidget(body); tabs.addTab(scroll,'&'+title.replace('&','&&'))
+            hotkey_tab=W.QWidget(); hotkey_layout=W.QVBoxLayout(hotkey_tab)
+            hotkey_hint=W.QLabel('Select a field and press a single key combination. Use letters, digits, function or navigation keys, with optional Ctrl, Alt, Shift or Win modifiers. Both shortcuts must be available in Windows. They are active only during automation.')
+            hotkey_hint.setWordWrap(True); hotkey_hint.setObjectName('hint'); hotkey_layout.addWidget(hotkey_hint)
+            hotkey_form=W.QFormLayout(); hotkey_layout.addLayout(hotkey_form)
+            hotkey_fields={}
+            for action, label in (('stop', 'Global &stop:'), ('pause', 'Global &pause/resume:')):
+                field=W.QKeySequenceEdit(G.QKeySequence.fromString(self.hotkeys[action], G.QKeySequence.SequenceFormat.PortableText))
+                field.setMaximumSequenceLength(1)
+                # Preserve reverse tab navigation even when Qt reports Shift+Tab
+                # instead of Key_Backtab (for example synthetic keyboard events).
+                field.setFinishingKeyCombinations([
+                    *field.finishingKeyCombinations(),
+                    C.QKeyCombination(C.Qt.KeyboardModifier.ShiftModifier, C.Qt.Key.Key_Tab),
+                    C.QKeyCombination(C.Qt.KeyboardModifier.ShiftModifier, C.Qt.Key.Key_Backtab),
+                ])
+                field.setAccessibleName(label.replace('&', '').rstrip(':'))
+                field.setToolTip(f'Press the desired {action} key combination.')
+                hotkey_form.addRow(label,field); hotkey_fields[action]=field
+            hotkey_layout.addStretch(1); tabs.addTab(hotkey_tab,'Hot&keys')
             buttons=W.QDialogButtonBox(W.QDialogButtonBox.StandardButton.Ok|W.QDialogButtonBox.StandardButton.Cancel)
             reset=buttons.addButton('Restore &factory defaults',W.QDialogButtonBox.ButtonRole.ResetRole)
             ok=buttons.button(W.QDialogButtonBox.StandardButton.Ok); ok.setText('&OK')
             cancel=buttons.button(W.QDialogButtonBox.StandardButton.Cancel); cancel.setText('&Cancel')
             def restore_defaults():
                 for key,field in fields.items(): field.setValue(ADVANCED_DEFAULTS[key])
+                for action,field in hotkey_fields.items():
+                    field.setKeySequence(G.QKeySequence.fromString(DEFAULT_HOTKEYS[action], G.QKeySequence.SequenceFormat.PortableText))
+
+            def edited_hotkeys():
+                return {action: field.keySequence().toString(G.QKeySequence.SequenceFormat.PortableText)
+                        for action,field in hotkey_fields.items()}
+
+            def accept_settings():
+                proposed=edited_hotkeys()
+                try:
+                    check_hotkey_settings(proposed)
+                    # Probe both together, then release them. The worker checks
+                    # again when starting in case another application claims one.
+                    if proposed != self.hotkeys:
+                        with global_hotkeys(user32, proposed):
+                            pass
+                except (ValueError, RuntimeError) as exc:
+                    tabs.setCurrentWidget(hotkey_tab)
+                    W.QMessageBox.warning(dialog,'Invalid global hotkeys',str(exc))
+                    return
+                dialog.accept()
+
             reset.clicked.connect(restore_defaults)
-            buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
-            set_tab_order(tabs.tabBar(), *fields.values(), reset, ok, cancel)
+            buttons.accepted.connect(accept_settings); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
+            set_tab_order(tabs.tabBar(), *fields.values(), *hotkey_fields.values(), reset, ok, cancel)
             tabs.tabBar().setFocus()
             try:
                 if dialog.exec()==W.QDialog.DialogCode.Accepted:
                     self.advanced=apply_advanced_settings({key:field.value() for key,field in fields.items()})
+                    self.hotkeys=edited_hotkeys()
+                    self.hotkey_info.setText(hotkey_summary(self.hotkeys))
                     # Threshold edits must also update the preview, not just future clicks.
                     if self.region is not None and self.image is not None: self.show_matches()
                     self.persist()
@@ -2149,7 +2315,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             direction=self.direction_combo.currentData()
             download_direction=self.download_direction_combo.currentData()
             order_description='bottom to top' if download_direction=='up' else 'top to bottom'
-            answer=W.QMessageBox.question(self,'Confirm start',f'The program will locate the saved download patterns in the live Telegram window, click matching controls from {order_description} and scroll toward {direction} messages. The current view may differ from the preview.\n\nDirectory: {directory}\n\nGlobal stop: {ABORT_HOTKEY_LABEL}\n\nDo not change chats or move Telegram. Existing transfers with files already present in the download directory may continue. Avoid starting additional manual downloads during automation: files first appearing after an automatic click cannot be distinguished reliably. Keep both windows side by side to see the Activity log. Telegram must be in the foreground for automatic clicks; you can return here to pause or stop automation.')
+            answer=W.QMessageBox.question(self,'Confirm start',f'The program will locate the saved download patterns in the live Telegram window, click matching controls from {order_description} and scroll toward {direction} messages. The current view may differ from the preview.\n\nDirectory: {directory}\n\n{hotkey_summary(self.hotkeys)}\n\nDo not change chats or move Telegram. Existing transfers with files already present in the download directory may continue. Avoid starting additional manual downloads during automation: files first appearing after an automatic click cannot be distinguished reliably. Keep both windows side by side to see the Activity log. Telegram must be in the foreground for automatic clicks. Press the global pause/resume shortcut to pause or resume manually; leaving Telegram also pauses automation.')
             if answer!=W.QMessageBox.StandardButton.Yes: return
             self.persist()
             self.stop_event.clear()
@@ -2157,7 +2323,7 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
             self.refresh_statistics()
             self.running=True; self.update_actions()
             self.set_status('Starting automation…')
-            self.write('Starting automation. The interface remains open; use Stop automation or the global hotkey to cancel.')
+            self.write('Starting automation. Use the global stop or pause/resume shortcuts to control the run.')
             C.QTimer.singleShot(0,lambda:self.prepare_start(directory,direction,download_direction))
 
         def request_stop(self):
@@ -2188,12 +2354,13 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                 self.events.put(('progress',('finished',None,time.monotonic())))
                 self.events.put(('error',(str(exc),None)))
                 return
+            run_hotkeys=dict(self.hotkeys)
             def worker():
                 kind,msg='done','Finished scanning the chat.'
                 try:
                     automate(gui,cv2,np,user32,self.hwnd,self.bounds,self.region,templates,self.reference,directory,lambda s:self.events.put(('log',s)),direction=direction,stop_event=self.stop_event,
                              on_progress=lambda kind,value,now:self.events.put(('progress',(kind,value,now))),
-                             download_direction=download_direction)
+                             download_direction=download_direction,hotkeys=run_hotkeys)
                 except (UserAbort,gui.FailSafeException,KeyboardInterrupt):
                     kind,msg='stopped','Automation stopped by the user.'
                 except Exception as exc:
@@ -2237,7 +2404,10 @@ def run_gui(settings_path=SETTINGS_PATH, *, smoke_test=False):
                         elif event=='paused':
                             self.stats.pause(now)
                             if not self.stop_event.is_set():
-                                self.set_status('Paused', 'Return to Telegram to resume automatically.')
+                                if value=='manual':
+                                    self.set_status('Paused (manual)', f'Press {hotkey_label(self.hotkeys["pause"])} to resume.')
+                                else:
+                                    self.set_status('Paused', 'Return to Telegram to resume automatically.')
                         elif event=='running':
                             self.stats.resume(now)
                             if not self.stop_event.is_set(): self.set_status('Automation running')

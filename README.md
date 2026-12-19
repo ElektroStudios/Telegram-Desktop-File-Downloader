@@ -64,7 +64,7 @@ https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 - Scroll upward (older messages) or downward (newer messages).
 - Sequential downloads tracked via native Windows directory notifications and exclusive file-handle checks.
 - Configurable matching thresholds, delays, timeouts, and scrolling behavior.
-- Global emergency stop (`Ctrl+Alt+F10`), GUI stop button, and automatic pause/resume when Telegram loses or regains focus.
+- Configurable global emergency stop (`Ctrl+Alt+F10` by default) and manual pause/resume (`Ctrl+Alt+F9` by default), GUI stop button, and automatic pause/resume when Telegram loses or regains focus.
 - Persistent configuration for download folder, visual patterns, chat region, settings, and window geometry.
 - Standalone portable Windows x64 executable with all dependencies bundled.
 
@@ -80,13 +80,13 @@ https://github.com/user-attachments/assets/17c7fb75-9e2d-4f2d-830f-b5fa26a449dc
 3. Click **Capture Telegram** and select the chat message area (excluding the top header and message input box).
 4. Click **Add download button…**, draw a rectangle around a download button, and click **Save selection**. Repeat for any additional button styles; use **Capture current view** inside the dialog if needed.
 5. Choose **Scroll direction** (older or newer messages) and **Download direction** (bottom to top or top to bottom within the visible chat area), then click **Start downloads**. Keep Telegram and TDFD side by side—do not move, resize, or switch chats while automation is running.
-6. Press **Stop automation** or `Ctrl+Alt+F10` at any time to stop. If Telegram loses focus, automation pauses automatically until it returns to the foreground.
+6. Press **Stop automation** or the configured global stop hotkey (default: `Ctrl+Alt+F10`) to stop. Press the global pause/resume hotkey (default: `Ctrl+Alt+F9`) to toggle a manual pause. A manual pause remains active even when Telegram regains focus. Resuming requires Telegram to be in the foreground. A transfer that Telegram has already started may continue during a pause; the downloader keeps tracking it and confirms it after resuming. Automation delays and download timeouts exclude paused time.
 
 ### Settings and Portability
 
 Settings and small visual templates are stored in `telegram_desktop_file_downloader.settings.json` beside the executable. Copy this file if you move the application to preserve your configuration.
 
-Use **Advanced settings** to fine-tune recognition thresholds, transfer checks, and scrolling. **Restore factory defaults** resets advanced parameters without removing your saved button patterns.
+Use **Advanced settings** to fine-tune recognition thresholds, transfer checks, scrolling, and global hotkeys. In the **Hotkeys** tab, select each field and press the desired single key combination. The shortcuts must differ and be available in Windows. Both are registered only during automation. **Restore factory defaults** resets advanced parameters and both shortcuts without removing your saved button patterns.
 
 ## ⚠️ Limitations
 
