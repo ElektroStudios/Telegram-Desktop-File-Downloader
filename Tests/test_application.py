@@ -243,14 +243,39 @@ class BuildCompatibilityTests(unittest.TestCase):
             self.assertEqual(list(cache.iterdir()), [])
 
     def test_main_bootstraps_uv_and_runs_isolated_build(self):
+        wheel = build.build_opencv.ReducedWheel(Path("opencv_python_headless-99.1.2.3-cp37-abi3-win_amd64.whl"), Path("build.json"))
         with patch.object(build, "build_target_error", return_value=None), \
                 patch.object(build, "ensure_uv", return_value="cached-uv.exe") as ensure, \
+                patch.object(build.build_opencv, "prepare_reduced_wheel", return_value=wheel) as prepare, \
                 patch.object(build, "run") as run, \
                 patch.object(sys, "argv", ["build.py"]), patch.dict(os.environ):
             self.assertEqual(build.main(), 0)
             self.assertEqual(os.environ["PYINSTALLER_CONFIG_DIR"], str(build.pyinstaller_cache_directory()))
         ensure.assert_called_once_with()
+        prepare.assert_called_once_with("cached-uv.exe", sys.executable, ROOT / "requirements-build.txt",
+                                        build.temporary_build_cache_directory(), build.uv_dependency_cache_directory(), rebuild=False)
+        run.assert_called_once_with(*build.uv_build_command("cached-uv.exe", sys.executable, wheel))
+
+    def test_official_opencv_option_does_not_build_native_wheel(self):
+        with patch.object(build, "build_target_error", return_value=None), \
+                patch.object(build, "ensure_uv", return_value="cached-uv.exe"), \
+                patch.object(build.build_opencv, "prepare_reduced_wheel") as prepare, \
+                patch.object(build, "run") as run, \
+                patch.object(sys, "argv", ["build.py", "--official-opencv"]), patch.dict(os.environ):
+            self.assertEqual(build.main(), 0)
+        prepare.assert_not_called()
         run.assert_called_once_with(*build.uv_build_command("cached-uv.exe", sys.executable))
+
+    def test_reduced_opencv_failure_is_reported_without_publishing_official_build(self):
+        with patch.object(build, "build_target_error", return_value=None), \
+                patch.object(build, "ensure_uv", return_value="cached-uv.exe"), \
+                patch.object(build.build_opencv, "prepare_reduced_wheel", side_effect=RuntimeError("compiler failed")), \
+                patch.object(build, "run") as run, \
+                patch.object(sys, "argv", ["build.py"]), patch.dict(os.environ), contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(build.main(), 1)
+        run.assert_not_called()
+        self.assertIn("compiler failed", output.getvalue())
+        self.assertIn("--official-opencv", output.getvalue())
 
     def test_publish_archive_keeps_only_final_file(self):
         import zipfile

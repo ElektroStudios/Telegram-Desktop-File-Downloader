@@ -105,9 +105,11 @@ Clone the repository and run the build script from the project root:
 py build.py
 ```
 
-The build script bootstraps `uv` automatically (without modifying global packages or `PATH`), creates an isolated environment, runs the unit tests, packages the application with PyInstaller, runs a native GUI/recognition smoke test on the frozen executable, and outputs the portable ZIP archive in `dist/`.
+The build script bootstraps `uv` automatically (without modifying global packages or `PATH`), compiles a reduced headless OpenCV wheel from the compatible upstream release, runs the unit tests in an isolated environment, packages the application with PyInstaller, runs a native GUI/recognition smoke test on the frozen executable, and outputs the portable ZIP archive in `dist/`.
 
-All build-tool caches are kept under the system temporary directory (`%TEMP%\TelegramDesktopFileDownloader`), including the bootstrapped uv executable, uv package cache, and PyInstaller cache. They can be reused between builds and removed by temporary-file cleanup; no permanent tool directory is created in AppData. Existing installations of uv on `PATH` are reused without modification.
+The first reduced OpenCV build requires Visual Studio or Visual Studio Build Tools with **Desktop development with C++** (x64 MSVC and a Windows SDK). The builder detects the installed toolchain and obtains CMake and Python build dependencies through uv. Subsequent builds reuse the verified wheel while its version, Python interpreter and build recipe remain unchanged. `py build.py --rebuild-opencv` forces a new native build; `py build.py --official-opencv` uses the ordinary PyPI package instead, without a C++ compiler.
+
+All build-tool caches are kept under the system temporary directory (`%TEMP%\TelegramDesktopFileDownloader`), including the bootstrapped uv executable, uv package cache, reduced OpenCV wheels, and PyInstaller cache. They can be reused between builds and removed by temporary-file cleanup; no permanent tool directory is created in AppData. Existing installations of uv on `PATH` are reused without modification.
 
 To run the application directly from source:
 

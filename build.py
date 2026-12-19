@@ -2,6 +2,8 @@
 
 Run: py build.py (Python 3.11 or later, Windows x64)
 Downloads and verifies uv automatically if it is not already available.
+Builds a reduced OpenCV wheel from the compatible upstream release and caches it in TEMP.
+Use --official-opencv to build with the ordinary PyPI wheel instead.
 Only the build process installs dependencies; the application never does.
 """
 from __future__ import annotations
@@ -27,6 +29,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(SOURCE))
 from app_info import APP_NAME, APP_VERSION, COMPANY_NAME, EXECUTABLE_NAME, SMOKE_REPORT_FILENAME, version_text
+import build_opencv
 
 DIST = ROOT / "dist"
 REPORTS = DIST / "reports"
@@ -348,7 +351,7 @@ def publish_archive(bundle: Path, archive: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
-def build() -> Path:
+def build(opencv_info: dict | None = None) -> Path:
     """Run tests, freeze, validate startup and package only distributable files."""
     REPORTS.mkdir(parents=True, exist_ok=True)
     for name in (SMOKE_REPORT_FILENAME, "distribution-report.json"):
@@ -381,8 +384,14 @@ def build() -> Path:
         # without Telegram, real downloads or the user's portable settings.
         runtime = run_frozen_smoke_test(executable)
         collect_notices(bundle)
+        if opencv_info is not None:
+            # Keep source provenance and build options beside the upstream notices.
+            (bundle / "ThirdPartyLicenses" / "opencv-build.json").write_text(
+                json.dumps(opencv_info, indent=2) + "\n", encoding="utf-8")
         inventory = bundle_inventory(bundle)
         report = {"inventory": inventory, "pruning": pruning, "runtime": runtime}
+        if opencv_info is not None:
+            report["opencv"] = opencv_info
         report_path = REPORTS / "distribution-report.json"
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"Distribution: {inventory['bytes'] / 1024**2:.2f} MiB ({inventory['file_count']:,} files).")
@@ -470,18 +479,28 @@ def ensure_uv() -> str:
     return str(executable)
 
 
-def uv_build_command(uv: str, interpreter: str) -> tuple[str | Path, ...]:
+def uv_build_command(uv: str, interpreter: str, wheel: build_opencv.ReducedWheel | None = None) -> tuple[str | Path, ...]:
     """Use uv's cache-backed isolated environment, without creating a project venv."""
-    return (uv, "run", "--no-project", "--isolated", "--no-python-downloads",
-            "--cache-dir", uv_dependency_cache_directory(),
-            "--python", interpreter, "--with-requirements",
-            ROOT / "requirements-build.txt", "--", "python", "-B",
-            Path(__file__).resolve(), "--_build-in-uv")
+    command = (uv, "run", "--no-project", "--isolated", "--no-python-downloads",
+               "--cache-dir", uv_dependency_cache_directory(),
+               "--python", interpreter, "--with-requirements", ROOT / "requirements-build.txt")
+    # The direct wheel requirement is resolved together with the existing
+    # unpinned requirements, not installed into a separate overlay afterward.
+    if wheel is not None:
+        command += ("--with", wheel.path,)
+    command += ("--", "python", "-B", Path(__file__).resolve(), "--_build-in-uv")
+    if wheel is not None:
+        command += ("--_opencv-manifest", wheel.manifest)
+    return command
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--_build-in-uv", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--_opencv-manifest", type=Path, help=argparse.SUPPRESS)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--official-opencv", action="store_true", help="Use the official PyPI OpenCV package instead of compiling a reduced wheel.")
+    modes.add_argument("--rebuild-opencv", action="store_true", help="Rebuild the reduced OpenCV wheel even if a verified cached wheel exists.")
     args = parser.parse_args()
 
     error = build_target_error(os.name, sysconfig.get_platform(),
@@ -496,11 +515,27 @@ def main() -> int:
     if args._build_in_uv:
         if sys.prefix == sys.base_prefix:
             parser.error("The internal build stage requires an isolated Python environment.")
-        build()
+        if args._opencv_manifest is None:
+            print("Using the official OpenCV package.", flush=True)
+            build()
+        else:
+            build(build_opencv.verify_installed_wheel(args._opencv_manifest))
     else:
         uv = ensure_uv()
+        wheel = None
+        if not args.official_opencv:
+            try:
+                wheel = build_opencv.prepare_reduced_wheel(
+                    uv, sys.executable, ROOT / "requirements-build.txt",
+                    temporary_build_cache_directory(), uv_dependency_cache_directory(),
+                    rebuild=args.rebuild_opencv)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"Reduced OpenCV build failed: {exc}\n"
+                      "See the native build output above. To build with the official OpenCV package instead, "
+                      "run: py build.py --official-opencv", file=sys.stderr, flush=True)
+                return 1
         try:
-            run(*uv_build_command(uv, sys.executable))
+            run(*uv_build_command(uv, sys.executable, wheel))
         except subprocess.CalledProcessError:
             print("Build failed. See the uv or build output above. "
                   "Check dependency compatibility with the selected Python interpreter.", file=sys.stderr)
