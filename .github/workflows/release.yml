@@ -22,8 +22,20 @@ permissions:
   contents: read
 
 jobs:
+  # Fail fast before starting the application build.
+  preflight:
+    permissions:
+      contents: read
+    uses: ElektroStudios/Reusable-Workflows/.github/workflows/release-preflight.yml@main
+    with:
+      installer-archive: '# Inno Setup source-code.zip'
+      changelog-path: 'Docs/CHANGELOG.md'
+      executable: 'Telegram Desktop File Downloader.exe'
+      mode: ${{ inputs.mode }}
+
   # Follow the existing Windows CI and AppVeyor build procedure.
   build:
+    needs: preflight
     runs-on: windows-2022
     steps:
       - name: Checkout repository
@@ -105,6 +117,9 @@ jobs:
                   raise FileNotFoundError(f'Required distribution directory missing: {name}')
           print(f'Staged validated application archive: {archives[0].name}')
 
+      - name: Collect resolved dependency metadata
+        uses: ElektroStudios/Reusable-Workflows/.github/actions/collect-release-dependencies@main
+
       - name: Upload application binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -129,11 +144,16 @@ jobs:
 
   # Package the validated application and optionally create a draft release.
   release:
-    needs: build
+    needs: [preflight, build]
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     uses: ElektroStudios/Reusable-Workflows/.github/workflows/inno-setup-release.yml@main
     with:
+      expected-version: ${{ needs.preflight.outputs.version }}
+      # Private repositories require GitHub Enterprise Cloud for attestations.
+      attest-artifacts: ${{ github.event.repository.private == false }}
       # Repository-relative path to the original Inno Setup source archive.
       installer-archive: '# Inno Setup source-code.zip'
 
