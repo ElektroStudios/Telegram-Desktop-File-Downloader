@@ -45,7 +45,7 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           # Match the Python version and architecture used by the existing CI.
           python-version: '3.12'
@@ -121,7 +121,7 @@ jobs:
         uses: ElektroStudios/Reusable-Workflows/.github/actions/collect-release-dependencies@main
 
       - name: Upload application binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           # Transfer the complete validated onedir bundle without additional pruning.
           name: application
@@ -132,7 +132,7 @@ jobs:
 
       - name: Upload build diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           # Diagnostics remain separate from application files and public release assets.
           name: Telegram-Desktop-File-Downloader-build-diagnostics
